@@ -1,0 +1,1 @@
+1. Just to make sure, when there is a change in only one of the utility plans, the whole list is pulled per attempts. Is that right? It's not only the changed plans are scraped.

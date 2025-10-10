@@ -1,0 +1,401 @@
+---
+title: "Data load"
+output: html_document
+date: "2025-09-29"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+# install.packages("pacman")
+pacman::p_load(dplyr, readr, purrr, lubridate, magrittr, tidyr, ggplot2)
+options(max.print = 100000)  # set to 100k
+```
+
+```{r load the folder "data"}
+# Set the folder path
+folder_path <- "L:/Project-Retail_Choice_Offer_Data/CT/data"
+
+# List all CSV files that start with "TDU"
+csv_files <- list.files(
+  path = folder_path,
+  pattern = "^TDU.*\\.csv$",  # starts with TDU and ends with .csv
+  full.names = TRUE
+)
+
+# Read and append them into one dataframe
+df_all <- csv_files %>%
+  map(~ read_csv(.x, col_types = cols(.default = "c"))) %>% # readr::read_csv, read every column as character
+  bind_rows()
+```
+
+```{r load the folder "data_8_3_22"}
+# Set the folder path
+folder_path <- "L:/Project-Retail_Choice_Offer_Data/CT/data_8_3_22"
+
+# List all CSV files that start with "TDU"
+csv_files <- list.files(
+  path = folder_path,
+  pattern = "^TDU.*\\.csv$",  # starts with TDU and ends with .csv
+  full.names = TRUE
+)
+
+# Read and append them into one dataframe
+df_all_8322 <- csv_files %>%
+  map(~ read_csv(.x, col_types = cols(.default = "c"))) %>% # readr::read_csv, read every column as character
+  bind_rows()
+table(df_all_8322$enrollment_fee, useNA="ifany")
+enrollment_fee <- df_all_8322 %>% filter(enrollment_fee=="50.00")
+```
+
+```{r explore df_all}
+# Create date and time vars
+df_all %<>% mutate(
+  datetime = mdy_hms(date_downloaded),  # parse into datetime object
+  Date = as.Date(datetime),
+  Time = format(datetime, "%H:%M:%S")
+)
+table(df_all$Date)
+# 2022-08-03 to 2022-10-19
+
+# Create date and time vars
+df_all_8322 %<>% mutate(
+  datetime = mdy_hms(date_downloaded),  # parse into datetime object
+  Date = as.Date(datetime),
+  Time = format(datetime, "%H:%M:%S")
+)
+table(df_all_8322$Date)
+# 2020-05-25 to 2022-08-03
+
+# Remove data before January 6th 2021; The first few months data are not reliable.
+df_1621_8322 <- df_all_8322 %>% filter(Date > as.Date("2021-01-05"))
+table(df_1621_8322$Date)
+# From 2021-01-06
+table(df_1621_8322$enrollment_fee, useNA="ifany")
+```
+
+```{r append and filter}
+# Append the two data frames and remove 
+df_tdu <- rbind(df_1621_8322, df_all)
+save(df_tdu, file="df_tdu.RData")
+load("df_tdu.RData")
+
+# For each Date, there are multiple obs, and only leave the row of which Time is the latest.
+df_tdu <- df_tdu %>% select(-date_downloaded) %>% group_by(Date) %>% filter(Time == max(Time)) %>% ungroup() 
+table(df_tdu$Date)
+table(df_tdu$Time)
+
+
+```
+
+```{r import run history}
+# Read each line as a single string
+run_history <- read_table("run_history.txt", col_names = c("Date", "Time")) %>%
+  mutate(
+    datetime = mdy_hms(paste(Date, Time)),     # parse once
+    Date = as.Date(datetime),                  # proper Date object
+    Time = format(datetime, "%H:%M:%S")        # clean clock time
+  ) %>%
+  select(-datetime)                            # drop datetime
+table(run_history$Date)
+# 2020-05-25 - 2024-08-26
+
+# For each Date, there are multiple obs, and only leave the row of which Time is the latest.
+run_history_short <- run_history %>% filter(Date > as.Date("2021-01-04"), Date < as.Date("2022-10-20")) %>% group_by(Date) %>% filter(Time == max(Time)) %>% ungroup() 
+table(run_history_short$Date)
+# 2021-01-05 - 2022-10-19
+table(run_history_short$Time)
+# 00:32:06 - 23:34:40
+nrow(run_history_short)
+#648
+```
+
+```{r join run history and df_tdu}
+df_hist_tdu_datetime <- left_join(run_history_short, df_tdu, by= c("Date", "Time"))
+summary(df_hist_tdu_datetime)
+# unmatched rows: 597 / 20399
+
+df_hist_tdu_date <- left_join(run_history_short, df_tdu, by= "Date")
+summary(df_hist_tdu_date)
+#Unmatched rows: 13 / 20399
+
+# Forward fill (last observation carried backward)
+df_forwardfill <- df_hist_tdu_date %>%
+  arrange(desc(Date)) %>%          # sort so latest dates come first
+  fill(everything(), .direction = "down") %>%  # fill down from later to earlier
+  arrange(Date)                    # put back in ascending order
+
+```
+```{r data filter}
+# Remove where the incumbent_flag is TRUE
+table(df_forwardfill$incumbent_flag, useNA="ifany")
+# False  True 
+# 20160   240
+
+incumbent_flag <- df_forwardfill %>% filter(incumbent_flag=="True")
+df_forwardfill %<>% filter(incumbent_flag!="True")
+
+```
+
+```{r summary stat - plan_id}
+summary(df_forwardfill)
+df_forwardfill %>% count(plan_id)
+# The plan ids are repeated! Check if their characteristics evolve over time.
+
+# Frequency
+df_freq <- df_forwardfill %>% 
+  group_by(plan_id) %>% 
+  summarise(frequency = n(), .groups="drop")
+# Visualize
+hist(df_freq$frequency,
+     main = "Distribution of Plan Frequency",
+     xlab = "Number of rows per plan_id",
+     col = "skyblue", border = "white")
+table(df_freq$frequency)
+```
+
+```{r summary stat - date}
+df_forwardfill %>% count(Date)
+# The plan ids are repeated! Check if their characteristics evolve over time.
+
+df_forwardfill %>%
+  mutate(year_month = floor_date(as.Date(Date), "month")) %>%   # round to first day of each month
+  count(year_month) %>%                                         # count rows per year-month
+  ggplot(aes(x = year_month, y = n)) +
+  geom_col(fill = "skyblue") +
+  labs(title = "Number of Observations in each Month",
+       x = "Year-Month",
+       y = "Count of Observations") +
+  theme_minimal()
+# This is interesting. The number of plans has reduced as it goes recent.
+```
+
+```{r summary stat TDU service territory}
+table(df_forwardfill$TDU_service_territory, useNA="ifany")
+# Eversource         UI 
+#       2757      17403 
+
+dup_plans <- df_forwardfill %>% 
+  group_by(plan_id) %>% 
+  summarise(n = n_distinct(TDU_service_territory), .groups = "drop") %>% 
+  filter(n>1)
+# 22 plan ids have time-varying TDU service territories........They look like entirely different plans.
+
+# 1. Does the numbering work separately by TDU?
+colnames(df_forwardfill)
+# Hard to answer now, because I don't know how to define the same id yet (their variable rates, contract terms, etc. can change over time)
+
+#2. Are there instances where within the same TDU, a plan id changes its suppliers?
+dup_suppliers <- df_forwardfill %>% 
+  group_by(TDU_service_territory, plan_id) %>% 
+  summarise(n = n_distinct(supplier_name), .groups = "drop") %>% 
+  filter(n>1)
+# Yes, 21 plan_ids switch to a different supplier under the same TDU.
+df_supp_dup <- df_forwardfill %>%
+  filter(plan_id %in% dup_suppliers$plan_id)
+# They look different once their supplier changes.
+
+# Now check the number of days for the plans whose supplier doesn't 
+df_supp_dup %>%
+  mutate(Date = as.Date(Date)) %>%                         # ensure Date is Date class
+  group_by(plan_id) %>%
+  arrange(Date, .by_group = TRUE) %>%
+  mutate(Time_break = if_else(supplier_name != lag(supplier_name),
+                              as.numeric(Date - lag(Date)),
+                              NA_real_)) %>%
+  filter(!is.na(Time_break)) %>%                           # keep only supplier-change rows
+  ungroup() %>%
+  select(plan_id, Time_break) %>%
+  print(n = Inf)
+
+#3. Does the same id reappear after a certain time? Are they practically reusing the retired plan_ids?
+df_duplicates <- df_forwardfill %>%
+  filter(plan_id %in% dup_plans$plan_id)
+df_duplicates %>% 
+    group_by(plan_id) %>% 
+  summarise(n = n_distinct(supplier_name), .groups = "drop") %>% 
+  filter(n>1)
+#19/22 plans have different suppliers when their TDU change.
+df_duplicates %>%
+  mutate(Date = as.Date(Date)) %>%                         # ensure Date is Date class
+  group_by(plan_id) %>%
+  arrange(Date, .by_group = TRUE) %>%
+  mutate(Time_break = if_else(TDU_service_territory != lag(TDU_service_territory),
+                              as.numeric(Date - lag(Date)),
+                              NA_real_)) %>%
+  filter(!is.na(Time_break)) %>%                           # keep only supplier-change rows
+  ungroup() %>%
+  select(plan_id, Time_break) %>%
+  print(n = Inf)
+# The minimum time break is 44 days.
+
+intersect(df_duplicates$plan_id, df_supp_dup$plan_id)
+# There is no overlap between the supplier changing plans and the TDU changing plans
+
+
+# Compare the number to the number of days for plan id where neither supplier nor TDU changes over time
+max_timebreak <- df_forwardfill %>%
+  mutate(Date = as.Date(Date)) %>%                         # ensure Date is Date class
+  group_by(plan_id) %>%
+  arrange(Date, .by_group = TRUE) %>%
+  mutate(Time_break = if_else(supplier_name == lag(supplier_name) & TDU_service_territory == lag(TDU_service_territory),
+                              as.numeric(Date - lag(Date)),
+                              NA_real_)) %>%
+  filter(!is.na(Time_break)) %>%                           # keep only supplier-consistent rows
+  summarise(Max_Time_break = max(Time_break, na.rm = TRUE)) %>%
+  ungroup() 
+# The minimum time break is 90 days. In other words, using time breaks to determine a new plan id is not a good idea
+
+```
+
+
+```{r trim data}
+#4. How about constructing the id based on TDU, supplier, and plan id?
+
+
+# Replace all NAs with 0 because some plans have 0 and NA for variable A over time and that actually means the same 
+# First convert some variables into numeric
+colSums(is.na(df_forwardfill))
+df_trimmed <- df_forwardfill %>% 
+  select(-c(Time.x, datetime, Time.y, plan_order_rank, incumbent_flag)) %>% 
+  mutate(
+    contract_term_1 = as.numeric(contract_term_1),
+    contract_term_2 = as.numeric(contract_term_2),
+    early_termination_fee = as.numeric(early_termination_fee),
+    enrollment_fee = as.numeric(enrollment_fee),
+    percent_renewable = as.numeric(percent_renewable),
+    variable_rate_1 = as.numeric(variable_rate_1),
+    variable_rate_2 = as.numeric(variable_rate_2),
+    fixed_charge = as.numeric(fixed_charge),
+    estimated_monthly_cost = as.numeric(estimated_monthly_cost),
+    estimated_savings = as.numeric(estimated_savings)
+  )
+colSums(is.na(df_trimmed))
+
+table(df_trimmed$contract_term_2, useNA="ifany") # no 0
+table(df_trimmed$early_termination_fee, useNA="ifany") # has 0
+table(df_trimmed$variable_rate_2, useNA="ifany") # no 0
+
+# Replace NA in early_termination_fee with 0 for consistency
+df_trimmed %<>% mutate(early_termination_fee = ifelse(is.na(early_termination_fee), 0, early_termination_fee))
+
+# Check max time break again
+max_timebreak2 <- df_trimmed %>%
+  mutate(Date = as.Date(Date)) %>%                         # ensure Date is Date class
+  group_by(plan_id) %>%
+  arrange(Date, .by_group = TRUE) %>%
+  mutate(Time_break = if_else(supplier_name == lag(supplier_name) & TDU_service_territory == lag(TDU_service_territory),
+                              as.numeric(Date - lag(Date)),
+                              NA_real_)) %>%
+  filter(!is.na(Time_break)) %>%                           # keep only supplier-consistent rows
+  summarise(Max_Time_break = max(Time_break, na.rm = TRUE)) %>%
+  ungroup() 
+# No change; so good!
+
+# save the ids with more than 26 days of break
+plan_ids_27daysbreak <- max_timebreak2 %>% filter(Max_Time_break>26) %>% select(plan_id)
+```
+
+
+```{r new id}
+# Now construct the new id
+df_trimmed <- df_trimmed %>%
+  distinct() %>%
+  mutate(new_id = paste(TDU_service_territory, supplier_name, plan_id, sep = "_")) %>% 
+  select(new_id, everything())
+
+saveRDS(df_trimmed, file="df_trimmed.rds")
+
+# Check if there's any change in 14 characteristics over time
+cols <- c(
+  "contract_term_1", "contract_term_2", "early_termination_fee", "enrollment_fee",
+  "percent_renewable", "rate_type", "variable_rate_1", "variable_rate_2",
+  "fixed_charge", "additional_incentives", "enroll_online", "new_customer_only",
+  "estimated_monthly_cost", "estimated_savings"
+)
+
+df_with_changes <- df_trimmed %>%
+  group_by(new_id) %>%
+  arrange(Date, .by_group = TRUE) %>%
+  mutate(
+    # per-column change vs previous row in the group
+    across(
+      all_of(cols),
+      ~ {
+        prev <- lag(.)
+        (is.na(.) != is.na(prev)) | (!is.na(.) & !is.na(prev) & . != prev)
+      },
+      .names = "chg_{.col}"
+    )
+  ) %>%
+  # build change + whatchange without rowwise (keeps names reliably)
+  mutate(
+    change = if_any(starts_with("chg_"), ~ .),
+    whatchange = {
+      chg <- pick(starts_with("chg_"))              # data frame of chg_* columns
+      nm  <- sub("^chg_", "", names(chg))           # original names
+      out <- apply(as.matrix(chg), 1, function(r) { # r is logical row
+        if (isTRUE(any(r))) paste(nm[which(r)], collapse = ", ") else NA_character_
+      })
+      out
+    }
+  ) %>%
+  ungroup() %>%
+  mutate(change = if_else(change, "Yes", "No")) %>%
+  select(-starts_with("chg_"))
+
+# After you've already built df_with_changes with `change` ("Yes"/"No") and `whatchange`
+df_with_changes <- df_with_changes %>%
+  group_by(new_id) %>%
+  arrange(Date, .by_group = TRUE) %>%
+  mutate(
+    change     = replace(change,     row_number() == 1, NA_character_),
+    whatchange = replace(whatchange, row_number() == 1, NA_character_)
+  ) %>%
+  ungroup()
+
+
+table(df_with_changes$change, useNA="ifany")
+table(df_with_changes$whatchange, useNA="ifany")
+table(df_with_changes$change, df_with_changes$whatchange, useNA="ifany")
+
+df_with_changes  %>% filter(plan_id %in% plan_ids_27daysbreak$plan_id) %>% select(change, whatchange) %>% table()
+```
+
+
+```{r summary stat supplier name}
+table(df_forwardfill$supplier_name, df_forwardfill$TDU_service_territory, useNA="ifany")
+  #                                       Eversource   UI
+  # Ambit Energy                                 162 1206
+  # Choice Energy, LLC                           134  421
+  # Clearview Electric, Inc.                       1   27
+  # Connecticut Gas &amp; Electric, Inc.          45  213
+  # Constellation NewEnergy, Inc.                142  601
+  # CT Gas &amp; Electric, Inc.                  301 2719
+  # Direct Energy                                292 1287
+  # Discount Power, Inc.                          44  409
+  # Energy Rewards                                60  507
+  # Liberty Power Holdings, LLC                   61  683
+  # Liberty Power Holdings, LLC (EA)               8  142
+  # Major Energy Electric Services, LLC          232  942
+  # Mega Energy of New England, LLC (EA)           1   18
+  # National Gas &amp; Electric, LLC (EA)          1   20
+  # North American Power                         171  836
+  # Public Power, LLC                            199 1693
+  # Residents Energy, LLC                          1    9
+  # Starion Energy, Inc.                          15  156
+  # Sunwave Gas &amp; Power                       93  817
+  # Sunwave Gas &amp; Power (EA)                   1   12
+  # Think Energy                                 169  932
+  # Town Square Energy                           109  589
+  # Verde Energy USA, Inc.                       149  997
+  # Viridian Energy, LLC                          41  355
+  # XOOM Energy Connecticut, LLC                  15   34
+  # XOOM Energy CT, LLC                          310 1778 
+# Same suppliers work with both Eversource and UI
+
+df_duplicates %>% 
+    group_by(TDU_service_territory, plan_id) %>% 
+  summarise(n = n_distinct(supplier_name), .groups = "drop") %>% 
+  filter(n>1)
+#
+```

@@ -1,0 +1,359 @@
+---
+title: "Version 1"
+output: html_document
+date: "2025-10-09"
+---
+
+(Version 1: constant WTP for other characteristic): Regress price on all characteristics except the characteristic of interest, take the residuals, and separately plot the mean for high- & low-renewable plans at regular time intervals pre/post policy change 
+Also plot the difference between the high-renewable and low-renewable means 
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+df_version1 <- readRDS("L:/Project-Retail_Choice_Offer_Data/CT/df_trimmed.rds")
+pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom)
+options(max.print = 100000)  # set to 100k
+
+```
+
+```{r summary}
+summary(df_version1)
+colSums(is.na(df_version1))
+# Replace NA in early_termination_fee with 0 for consistency
+df_version1 %<>% mutate(
+  variable_rate_2 = ifelse(is.na(variable_rate_2), 0, variable_rate_2),
+  contract_term_2 = ifelse(is.na(contract_term_2), 0, contract_term_2),
+                        )
+table(df_version1$percent_renewable, useNA = "ifany")
+df_version1 %<>% mutate(high_renewable = ifelse(percent_renewable<1, 0, 1)) 
+table(df_version1$percent_renewable, df_version1$high_renewable, useNA = "ifany")
+table(df_version1$contract_term_1, useNA = "ifany")
+table(df_version1$contract_term_2, useNA = "ifany")
+table(df_version1$contract_term_1, df_version1$contract_term_2, useNA = "ifany")
+table(df_version1$variable_rate_1, df_version1$variable_rate_2, useNA = "ifany") # variable 2 rate is always 0.901.
+# use only one of contract_term_@ or variable_rate_2 because they are perfectly collinear.
+table(df_version1$early_termination_fee, useNA = "ifany")
+table(df_version1$enrollment_fee, useNA = "ifany") # Enrollment is always free - It was 50 for some plans before 2020 May - July
+
+table(df_version1$rate_type, useNA = "ifany") # only two has Tiered rates- Bu it does not include information about different rates. Maybe drop them.
+
+table(df_version1$fixed_charge, useNA = "ifany") # None has fixed charge - do not include it in the model
+
+table(df_version1$enroll_online, useNA = "ifany") # Mostly offline enrollment; interesting
+
+table(df_version1$new_customer_only, useNA = "ifany") # Mostly open to anyone
+
+table(df_version1$fixed_charge, useNA = "ifany") # None has fixed charge - do not include it in the model
+
+summary(df_version1$estimated_monthly_cost) # It varies from 0.6 to 172.43. Median is 84. Interesting variation.
+   # Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+   # 0.60   71.18   84.00   88.28  102.68  172.43 
+summary(df_version1$estimated_savings) # It varies from -89.03 to 46.59. Median is -15.88. Interesting values. Discuss this.
+
+```
+
+```{r incentive}
+table(df_version1$additional_incentives, useNA = "ifany") 
+df_version1 %>% 
+  distinct(additional_incentives) %>% 
+  pull(additional_incentives)
+
+df_version1 <- df_version1 %>%
+  mutate(
+    txt = str_squish(str_to_lower(additional_incentives)),
+
+    # ---- helper flags ----
+    home_depot = str_detect(txt, "home\\s*depot"),
+    airline    = str_detect(txt, "airline\\s*reward\\s*miles|reward\\s*miles"),
+    charity    = str_detect(txt, "charitable\\s*donation"),
+    rebate     = str_detect(txt, "\\brebate\\b"),
+    shopdin    = str_detect(txt, "\\bshopping\\b|\\bdining\\b"),
+    gc_optin   = str_detect(txt, "^gift\\s*card\\s*available\\b"),
+    gc_amount  = suppressWarnings(as.integer(str_match(txt, "\\$(\\d{1,4})")[,2])),
+
+    # restrictions / timing
+    avoid_spikes   = str_detect(txt, "avoid\\s*seasonal\\s*spikes"),
+    load_factor    = str_detect(txt, "\\d{1,2}%\\s*load\\s*factor"),
+    usage_review   = str_detect(txt, "requires\\s*usage\\s*review"),
+    qualify_flag   = str_detect(txt, "qualify"),
+    offered_until  = str_detect(txt, "offered\\s*until\\s*\\d{1,2}/\\d{1,2}/\\d{4}"),
+    offered_from   = str_detect(txt, "offered\\s*from\\s*\\d{1,2}/\\d{1,2}/\\d{4}"),
+    effective_flag = str_detect(txt, "effective\\s*\\d{1,2}/\\d{1,2}/\\d{4}"),
+    starts_on_only = str_detect(txt, "starts\\s*on\\s*or\\s*after") & !load_factor,
+
+    fixed_any   = str_detect(txt, "^fixed\\s") | str_detect(txt, "\\sfixed\\s*until\\s"),
+    promo_code  = str_detect(txt, "promo\\s*code"),
+    renewable_note = str_detect(txt, "renewable energy content"),
+    cleargreen  = str_detect(txt, "cleargreenguarantee|100\\s*%\\s*green\\s*product")
+  ) %>%
+  mutate(
+    # ------------------------- incentive_simple -------------------------
+    incentive_simple = case_when(
+      # Gift Card (opt-in)
+      gc_optin ~ "Gift Card (opt-in)",
+
+      # Gift Card with amounts and Home Depot
+      !is.na(gc_amount) & home_depot ~ paste0("Gift Card; $", gc_amount, "; Home Depot"),
+      !is.na(gc_amount)              ~ paste0("Gift Card; $", gc_amount),
+
+      # Named types
+      airline   ~ "Airline miles",
+      charity   ~ "Charitable donation",
+      rebate    ~ "Rebate",
+      shopdin   ~ "Shopping/Dining Rewards",
+
+      # Everything else in your table maps to None
+      TRUE ~ "None"
+    ),
+
+    # ------------------------- eligibility_restriction -------------------------
+    eligibility_restriction = case_when(
+      # YES when there is an explicit usage restriction/qualification
+      avoid_spikes | load_factor | usage_review | qualify_flag ~ "Yes",
+
+      # the lone "Starts on or after May 1 2021" in your table is No
+      starts_on_only ~ "No",
+
+      # date notices (effective/offered) and fixed notes are NOT eligibility restrictions in your table
+      offered_until | offered_from | effective_flag | fixed_any ~ "No",
+
+      # promos, renewable-content notes, CLEARGREEN… are not restrictions in your table
+      promo_code | renewable_note | cleargreen ~ "No",
+
+      # default: No (matches your table)
+      TRUE ~ "No"
+    )
+  ) %>%
+  # remove txt and all helper logicals
+  select(
+    -txt, -home_depot, -airline, -charity, -rebate, -shopdin, -gc_optin,
+    -gc_amount, -avoid_spikes, -load_factor, -usage_review, -qualify_flag,
+    -offered_until, -offered_from, -effective_flag, -starts_on_only,
+    -fixed_any, -promo_code, -renewable_note, -cleargreen
+  )
+# Spot-check against your mapping
+df_version1 %>%
+  distinct(incentive_simple, eligibility_restriction, additional_incentives) %>%
+  arrange(incentive_simple, additional_incentives) %>%
+  print(n = 200)
+
+# Count by category to see distribution
+df_version1 %>% count(incentive_simple, eligibility_restriction, sort = TRUE)
+
+
+```
+
+```{r byproduct variables}
+# Gift card and the amount
+df_version1 %<>%
+  mutate(
+    # Flag: 1 if "Gift Card" appears in incentive_simple, else 0
+    GiftCard = ifelse(str_detect(incentive_simple, "Gift\\s*Card"), 1, 0),
+
+    # Extract the number after a $ sign, if present
+    GiftCard_cont = str_extract(incentive_simple, "\\$(\\d{1,4})") %>%
+                      str_remove_all("[$]") %>%
+                      as.integer()
+  )
+table(df_version1$GiftCard, df_version1$GiftCard_cont, useNA="ifany")
+
+# Check the proportion of Home Depot Gift Card
+table(df_version1$incentive_simple, df_version1$GiftCard)
+  # Gift Card (opt-in)             0  444
+  # Gift Card; $100                0  334
+  # Gift Card; $100; Home Depot    0   50
+  # Gift Card; $15                 0   12
+  # Gift Card; $200                0  296
+  # Gift Card; $25                 0 3348
+# Only 50 is Home Depot  
+
+# load factor variable
+df_version1 %<>% mutate(load_factor = ifelse(str_detect(additional_incentives, "Load\\s*Factor"), 1, 0))
+table(df_version1$incentive_simple, df_version1$load_factor)
+
+
+# Check for a gap between the current date and the start date
+df_version1 %<>%
+  mutate(
+    # Extract something like "Effective 05/01/2021"
+    effective_from = str_extract(additional_incentives, "(?i)effective\\s*\\d{1,2}/\\d{1,2}/\\d{4}") %>%
+                       str_remove("(?i)effective\\s*") %>%
+                       as.Date(format = "%m/%d/%Y"),
+
+    # Compute gap relative to an existing Date column
+    gap_date = effective_from - Date
+  )
+table(df_version1$gap_date, df_version1$effective_from)
+# Always negative! That means effective dates started before the dates these plans were promoted, so good I guess?
+df_version1 %<>%
+  mutate(
+    # Extract something like "Starts on or after May 1 2021"
+    start_on = str_extract(
+                 additional_incentives,
+                 "(?i)starts on or after\\s*[A-Za-z]+\\s+\\d{1,2}\\s+\\d{4}"
+               ) %>%
+                 str_remove("(?i)starts on or after\\s*") %>%
+                 as.Date(format = "%B %d %Y"),
+
+    # Compute gap relative to an existing Date column
+    gap_date2 = start_on - Date
+  )
+table(df_version1$gap_date2, df_version1$start_on)
+# Always positive! That means start dates are always later than the dates these plans were promoted, but does it matter?
+
+df_version1 %<>%
+  mutate(
+    fixed_conditional = str_extract(
+                          additional_incentives,
+                          "(?i)fixed until\\s*[A-Za-z]+\\s+\\d{1,2}\\s+\\d{4}"
+                        ) %>%
+                          str_remove("(?i)fixed until\\s*") %>%
+                          as.Date(format = "%B %d %Y"),
+
+    # Compute gap in months (rounded up)
+    fixed_months_gap = ceiling(as.numeric(difftime(fixed_conditional, Date, units = "days")) / 30.44), # How many more months are left until the fixed rate changes from the day the plan was advertised?
+
+    # Compare directly to contract_term_1 (in months)
+    fixed_term_diff = contract_term_1 - fixed_months_gap # How many more months does the contract term_1 have compared to the number of months until the rate stays fixed?
+  )
+table(df_version1$fixed_months_gap, df_version1$fixed_term_diff)
+# There are some plans where the contract term was shorter than the time period between the promotion date and the fixed rate end date, which is normal.
+# However, majority of plans have much more contract terms, which is good for customers but not factual? Discuss this.
+
+# Generate a binary Home Depot variable
+
+# General note: Given the limited variation across suppliers, we may also want to test combining gift cards, rebates, ariline miles, and shopping/dining rewards into one category (i.e., an additional incentive exists)
+
+```
+```{r supplier}
+table(df_version1$supplier_name, useNA = "ifany")
+df_version1 <- df_version1 %>%
+  # light cleanup so matches work (unescape &amp;, trim, drop trailing period variants)
+  mutate(
+    supplier_tmp = supplier_name %>%
+      str_replace_all("&amp;", "&") %>%
+      str_squish()
+  ) %>%
+  mutate(
+    supplier = case_when(
+      # XOOM
+      supplier_tmp %in% c("XOOM Energy CT, LLC", "XOOM Energy CT, LLC.") ~ "XOOM Energy Connecticut, LLC",
+      supplier_tmp == "XOOM Energy Connecticut, LLC"                     ~ "XOOM Energy Connecticut, LLC",
+
+      # CT Gas & Electric
+      supplier_tmp %in% c("Connecticut Gas & Electric, Inc.", "CT Gas & Electric, Inc.") ~ "CT Gas & Electric, Inc.",
+
+      # Liberty Power (strip (EA))
+      str_starts(supplier_tmp, "Liberty Power Holdings, LLC") ~ "Liberty Power Holdings, LLC",
+
+      # Sunwave Gas & Power (strip (EA))
+      str_starts(supplier_tmp, "Sunwave Gas & Power") ~ "Sunwave Gas & Power",
+
+      # National Gas & Electric (strip (EA))
+      str_starts(supplier_tmp, "National Gas & Electric, LLC") ~ "National Gas & Electric, LLC",
+
+      # Mega Energy of New England (strip (EA))
+      str_starts(supplier_tmp, "Mega Energy of New England, LLC") ~ "Mega Energy of New England, LLC",
+
+      # otherwise keep as-is
+      TRUE ~ supplier_tmp
+    )
+  ) %>%
+  select(-supplier_tmp)
+
+
+lookup_tbl <- df_version1 %>%
+  distinct(supplier, supplier_name) %>%
+  arrange(supplier)
+
+# view
+print(lookup_tbl, n = Inf)
+```
+
+```{r reg price on char}
+# Regress price on all characteristics except the characteristic of interest, take the residuals, and separately plot the mean for high- & low-renewable plans at regular time intervals pre/post policy change 
+# plot the difference between the high-renewable and low-renewable means 
+colnames(df_version1)
+df_version1 <- df_version1 %>%
+  mutate(year = as.numeric(format(date, "%Y")))
+
+# 1. Run the regression (excluding the characteristic of interest, high_renewable)
+# model_fe <- feols(
+#   variable_rate_1 ~ 
+#     i(TDU_service_territory) +
+#     contract_term_1 + contract_term_2 +
+#     early_termination_fee +
+#     i(supplier) +
+#     i(incentive_simple) +
+#     enroll_online + new_customer_only +
+#     estimated_monthly_cost + estimated_savings + year,
+#   data = df_version1,
+#   vcov = "hetero"   # White/HC robust SEs
+# )
+# summary(model_fe)
+
+# 2. Get residuals and add them to df
+df_version1 <- df_version1 %>%
+  mutate(resid_price = resid(model))
+
+# 3. Compute average residual price for high vs low renewable, by September 14 2021 is the treatment date
+# (replace `date` or `month` with your actual time variable)
+avg_resid <- df_version1 %>%
+  group_by(time_period = floor_date(Date, "month"), high_renewable) %>%
+  summarise(mean_resid = mean(resid_price, na.rm = TRUE), .groups = "drop")
+
+# 4. Compute the difference (high - low)
+diff_resid <- avg_resid %>%
+  pivot_wider(names_from = high_renewable, values_from = mean_resid, names_prefix = "renewable_") %>%
+  mutate(diff = renewable_1 - renewable_0)
+
+# 5. Plot average residuals for each group
+treatment_date <- as.Date("2021-09-14")
+
+ggplot(avg_resid, aes(x = time_period, y = mean_resid, color = factor(high_renewable))) +
+  geom_line(linewidth = 1.1) +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  annotate("text",
+           x = treatment_date, y = max(avg_resid$mean_resid, na.rm = TRUE),
+           label = "Treatment (2021-09-14)", vjust = -0.5, angle = 90, size = 3) +
+  scale_color_manual(
+    values = c("0" = "gray40", "1" = "darkgreen"),
+    breaks = c("0","1"),
+    labels = c("Low renewable", "High renewable")
+  ) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m") +
+  labs(
+    x = "Time",
+    y = "Residualized price",
+    color = "Plan type",
+    title = "Residualized Price Trends: High vs. Low Renewable Plans",
+    subtitle = "Vertical line marks treatment on 2021-09-14"
+  ) +
+  theme_minimal()
+
+# 6. Plot the difference between groups (High – Low)
+# 1) Make sure time_period is Date (if it came from floor_date it's already Date;
+# if it's character or factor, coerce)
+diff_resid <- diff_resid %>%
+  mutate(time_period = as.Date(time_period))
+
+# 2) Set your treatment date
+treatment_date <- as.Date("2021-09-14")
+
+# 3) Plot
+ggplot(diff_resid, aes(x = time_period, y = diff)) +
+  geom_line(color = "steelblue", linewidth = 1.1) +
+  geom_hline(yintercept = 0, linetype = "dotted") +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  labs(
+    x = "Time",
+    y = "High – Low renewable residual price difference",
+    title = "Difference in Residualized Mean Prices (High – Low Renewable)",
+    subtitle = "Dashed line: treatment on 2021-09-14"
+  ) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m") +
+  theme_minimal()
+
+
+# drop 0.5 percent for this graph (below 35% and 100%)
+# test plan ids and wo supplier fixed effects 
+```

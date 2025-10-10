@@ -1,0 +1,30 @@
+---
+title: "SETUP_NOTES"
+output: html_document
+date: "2025-10-10"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r install helpers}
+install.packages(c("usethis", "gitcreds"))
+usethis::create_github_token()
+gitcreds::gitcreds_set()
+# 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
+gitcreds::gitcreds_get()
+usethis::git_sitrep()
+usethis::use_git_config(user.name = "Saesol Kang",
+                        user.email = "127682652+SaesolKang@users.noreply.github.com")
+usethis::git_vaccinate()                  # adds a sensible global .gitignore, safe hooks
+usethis::use_git_config(init.defaultBranch = "main")  # make new repos start on 'main'
+
+```
+
+```{r setup}
+usethis::use_readme_md() # create a readme file
+usethis::use_git_ignore(c(".Rproj.user", ".Rhistory", ".RData", ".Renviron"))
+usethis::use_github(private = TRUE)
+
+```

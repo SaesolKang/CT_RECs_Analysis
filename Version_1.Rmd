@@ -9,8 +9,8 @@ Also plot the difference between the high-renewable and low-renewable means
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
-df_version1 <- readRDS("L:/Project-Retail_Choice_Offer_Data/CT/df_trimmed.rds")
-pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom)
+df_version1 <- readRDS("df_trimmed.rds")
+pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr)
 options(max.print = 100000)  # set to 100k
 
 ```
@@ -18,37 +18,47 @@ options(max.print = 100000)  # set to 100k
 ```{r summary}
 summary(df_version1)
 colSums(is.na(df_version1))
-# Replace NA in early_termination_fee with 0 for consistency
+
+df_version1 <- df_version1 %>%
+  mutate(year = as.numeric(format(Date, "%Y")))
+table(df_version1$year, useNA = "ifany")
+
+# Replace NA with 0 for consistency
 df_version1 %<>% mutate(
   variable_rate_2 = ifelse(is.na(variable_rate_2), 0, variable_rate_2),
   contract_term_2 = ifelse(is.na(contract_term_2), 0, contract_term_2),
                         )
 table(df_version1$percent_renewable, useNA = "ifany")
-df_version1 %<>% mutate(high_renewable = ifelse(percent_renewable<1, 0, 1)) 
+df_version1 %<>% filter(percent_renewable!=0.5) %>% mutate(high_renewable = ifelse(percent_renewable<1, 0, 1)) 
 table(df_version1$percent_renewable, df_version1$high_renewable, useNA = "ifany")
 table(df_version1$contract_term_1, useNA = "ifany")
 table(df_version1$contract_term_2, useNA = "ifany")
 table(df_version1$contract_term_1, df_version1$contract_term_2, useNA = "ifany")
 table(df_version1$variable_rate_1, df_version1$variable_rate_2, useNA = "ifany") # variable 2 rate is always 0.901.
 # use only one of contract_term_@ or variable_rate_2 because they are perfectly collinear.
+df_version1 %<>% mutate(contract_2 = ifelse( (contract_term_2!=0 & variable_rate_2!=0), 1, 0)) 
+table(df_version1$contract_2, df_version1$contract_term_2, useNA="ifany")
+table(df_version1$contract_2, df_version1$variable_rate_2, useNA="ifany")
+
 table(df_version1$early_termination_fee, useNA = "ifany")
-table(df_version1$enrollment_fee, useNA = "ifany") # Enrollment is always free - It was 50 for some plans before 2020 May - July
+#     0    45    50 
+# 16102   455  3578 
+table(df_version1$enrollment_fee, useNA = "ifany") # Enrollment is always free - It was 50 for some plans before 2020 May - July. DO NOT USE THIS.
 
 table(df_version1$rate_type, useNA = "ifany") # only two has Tiered rates- Bu it does not include information about different rates. Maybe drop them.
 
-table(df_version1$fixed_charge, useNA = "ifany") # None has fixed charge - do not include it in the model
+table(df_version1$fixed_charge, useNA = "ifany") # None has fixed charge - DO NOT USE THIS.
 
 table(df_version1$enroll_online, useNA = "ifany") # Mostly offline enrollment; interesting
 
 table(df_version1$new_customer_only, useNA = "ifany") # Mostly open to anyone
 
-table(df_version1$fixed_charge, useNA = "ifany") # None has fixed charge - do not include it in the model
+table(df_version1$fixed_charge, useNA = "ifany") # None has fixed charge - DO NOT USE THIS
 
 summary(df_version1$estimated_monthly_cost) # It varies from 0.6 to 172.43. Median is 84. Interesting variation.
    # Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
    # 0.60   71.18   84.00   88.28  102.68  172.43 
 summary(df_version1$estimated_savings) # It varies from -89.03 to 46.59. Median is -15.88. Interesting values. Discuss this.
-
 ```
 
 ```{r incentive}
@@ -142,6 +152,24 @@ df_version1 %>% count(incentive_simple, eligibility_restriction, sort = TRUE)
 
 ```
 
+```{r incentive distribution}
+
+df_version1 %>%
+  ggplot(aes(x = incentive_simple)) +
+  geom_bar(fill = "skyblue", color = "white") +
+  labs(
+    title = "Distribution of Incentive Types",
+    x = "Incentive Type",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+
+
+```
+
+
 ```{r byproduct variables}
 # Gift card and the amount
 df_version1 %<>%
@@ -224,6 +252,7 @@ table(df_version1$fixed_months_gap, df_version1$fixed_term_diff)
 # General note: Given the limited variation across suppliers, we may also want to test combining gift cards, rebates, ariline miles, and shopping/dining rewards into one category (i.e., an additional incentive exists)
 
 ```
+
 ```{r supplier}
 table(df_version1$supplier_name, useNA = "ifany")
 df_version1 <- df_version1 %>%
@@ -273,27 +302,34 @@ print(lookup_tbl, n = Inf)
 # Regress price on all characteristics except the characteristic of interest, take the residuals, and separately plot the mean for high- & low-renewable plans at regular time intervals pre/post policy change 
 # plot the difference between the high-renewable and low-renewable means 
 colnames(df_version1)
-df_version1 <- df_version1 %>%
-  mutate(year = as.numeric(format(date, "%Y")))
+skimr::skim(df_version1)
+
+round_up_3 <- function(x) {
+  ceiling(x * 1000) / 1000
+}
 
 # 1. Run the regression (excluding the characteristic of interest, high_renewable)
-# model_fe <- feols(
-#   variable_rate_1 ~ 
-#     i(TDU_service_territory) +
-#     contract_term_1 + contract_term_2 +
-#     early_termination_fee +
-#     i(supplier) +
-#     i(incentive_simple) +
-#     enroll_online + new_customer_only +
-#     estimated_monthly_cost + estimated_savings + year,
-#   data = df_version1,
-#   vcov = "hetero"   # White/HC robust SEs
-# )
-# summary(model_fe)
+model_fe <- feols(
+  variable_rate_1 ~
+    i(TDU_service_territory) +
+    contract_term_1 + contract_2 +
+    early_termination_fee +
+    i(supplier) +
+    i(incentive_simple) + 
+    i(eligibility_restriction) +
+    enroll_online + new_customer_only +
+    estimated_monthly_cost + estimated_savings + year
+
+  ,
+  data = df_version1,
+  vcov = "hetero"   # White/HC robust SEs
+)
+
+round_up_3(summary(model_fe)$coeftable)
 
 # 2. Get residuals and add them to df
 df_version1 <- df_version1 %>%
-  mutate(resid_price = resid(model))
+  mutate(resid_price = resid(model_fe))
 
 # 3. Compute average residual price for high vs low renewable, by September 14 2021 is the treatment date
 # (replace `date` or `month` with your actual time variable)

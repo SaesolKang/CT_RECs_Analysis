@@ -7,13 +7,52 @@ date: "2025-10-09"
 (Version 1: constant WTP for other characteristic): Regress price on all characteristics except the characteristic of interest, take the residuals, and separately plot the mean for high- & low-renewable plans at regular time intervals pre/post policy change 
 Also plot the difference between the high-renewable and low-renewable means 
 
-```{r setup, include=FALSE}
+```{r setup}
 knitr::opts_chunk$set(echo = TRUE)
 df_version1 <- readRDS("df_trimmed.rds")
-pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr)
+pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis)
+
 options(max.print = 100000)  # set to 100k
 
+round_up_3 <- function(x) {
+  ceiling(x * 1000) / 1000
+}
+
 ```
+
+```{r week&month variable}
+df_version1 <- df_version1 %>%
+  mutate(
+    # Find the Monday of each date’s week
+    week_start = floor_date(Date, unit = "week", week_start = 1),
+
+    # Create a sequential week counter starting from 1
+    week = as.integer(difftime(week_start, min(week_start), units = "weeks")) + 1,
+
+    # Month number (1–12)
+    month = month(Date),
+
+    # Month label (Jan, Feb, …)
+    month_label = month(Date, label = TRUE, abbr = TRUE),
+
+    # Year-month for easier plotting or grouping
+    year_month = format(Date, "%Y-%m")
+  ) %>%
+  select(Date, week_start, week, month, month_label, year_month, everything())
+
+df_version1 <- df_version1 %>%
+  mutate(
+    month = month(Date),
+    season = case_when(
+      month %in% c(12, 1, 2)  ~ "Winter",
+      month %in% c(3, 4, 5)   ~ "Spring",
+      month %in% c(6, 7, 8)   ~ "Summer",
+      month %in% c(9, 10, 11) ~ "Fall",
+      TRUE ~ NA_character_
+    )
+  )
+```
+
 
 ```{r summary}
 summary(df_version1)
@@ -39,6 +78,16 @@ table(df_version1$variable_rate_1, df_version1$variable_rate_2, useNA = "ifany")
 df_version1 %<>% mutate(contract_2 = ifelse( (contract_term_2!=0 & variable_rate_2!=0), 1, 0)) 
 table(df_version1$contract_2, df_version1$contract_term_2, useNA="ifany")
 table(df_version1$contract_2, df_version1$variable_rate_2, useNA="ifany")
+
+df_version1 %<>%
+  mutate(
+    load_amount = ifelse(
+      load_factor == 1,
+      # Extract two digits before % (e.g., 25 from "Save 25% on evenings")
+      as.numeric(str_extract(additional_incentives, "\\d{2}(?=%)")),
+      0
+    )
+  )
 
 table(df_version1$early_termination_fee, useNA = "ifany")
 #     0    45    50 
@@ -171,21 +220,32 @@ df_version1 %>%
 
 
 ```{r byproduct variables}
-# Gift card and the amount
+# Create binary variables for each incentive
 df_version1 %<>%
   mutate(
-    # Flag: 1 if "Gift Card" appears in incentive_simple, else 0
-    GiftCard = ifelse(str_detect(incentive_simple, "Gift\\s*Card"), 1, 0),
+    txt = str_squish(str_to_lower(incentive_simple)),
 
-    # Extract the number after a $ sign, if present
-    GiftCard_cont = str_extract(incentive_simple, "\\$(\\d{1,4})") %>%
-                      str_remove_all("[$]") %>%
-                      as.integer()
+    # Category flags (0/1)
+    gift_card   = as.integer(coalesce(str_detect(txt, "\\bgift\\s*card\\b"), FALSE)),
+    homedepot   = as.integer(coalesce(str_detect(txt, "\\bhome\\s*depot\\b|\\bhomedepot\\b"), FALSE)),
+    opt_in      = as.integer(coalesce(str_detect(txt, "\\bopt[- ]?in\\b"), FALSE)),
+    airline     = as.integer(coalesce(str_detect(txt, "\\bairline\\s*miles\\b"), FALSE)),
+    charity     = as.integer(coalesce(str_detect(txt, "\\bcharitable\\s*donation\\b"), FALSE)),
+    rebate      = as.integer(coalesce(str_detect(txt, "\\brebate\\b"), FALSE)),
+    shop_dine   = as.integer(coalesce(str_detect(txt, "\\bshopping\\s*/\\s*dining\\s*rewards\\b|\\bshopping/dining\\b"), FALSE)),
+    none_flag   = as.integer(coalesce(str_detect(txt, "^none$"), FALSE)),
+
+    # Gift card dollar amount (first $ amount, e.g., "$25", "$ 100"; returns NA if none) -  be careful when using this since some giftcards do not specify the amount
+    giftcard_amount = str_extract(txt, "\\$\\s*\\d{1,4}(?:\\.\\d{2})?") %>%
+      str_remove_all("[$,\\s]") %>%
+      as.integer() %>%
+      tidyr::replace_na(0)
   )
-table(df_version1$GiftCard, df_version1$GiftCard_cont, useNA="ifany")
+
+table(df_version1$gift_card, df_version1$giftcard_amount, useNA="ifany")
 
 # Check the proportion of Home Depot Gift Card
-table(df_version1$incentive_simple, df_version1$GiftCard)
+table(df_version1$incentive_simple, df_version1$gift_card)
   # Gift Card (opt-in)             0  444
   # Gift Card; $100                0  334
   # Gift Card; $100; Home Depot    0   50
@@ -247,10 +307,8 @@ table(df_version1$fixed_months_gap, df_version1$fixed_term_diff)
 # There are some plans where the contract term was shorter than the time period between the promotion date and the fixed rate end date, which is normal.
 # However, majority of plans have much more contract terms, which is good for customers but not factual? Discuss this.
 
-# Generate a binary Home Depot variable
-
-# General note: Given the limited variation across suppliers, we may also want to test combining gift cards, rebates, ariline miles, and shopping/dining rewards into one category (i.e., an additional incentive exists)
-
+# Create a combined incentive variable for gift cards, rebates, airline miles, and shopping/dining rewards given the limited variation across suppliers
+df_version1 %<>% mutate(combined_incentive =ifelse(gift_card==1 | rebate==1 | airline==1 | shop_dine==1, 1, 0)) 
 ```
 
 ```{r supplier}
@@ -298,33 +356,60 @@ lookup_tbl <- df_version1 %>%
 print(lookup_tbl, n = Inf)
 ```
 
-```{r reg price on char}
+```{r id variable}
+# Generate a numeric id variable based on TDU, supplier, and plan id
+df_version1 %<>%
+  mutate(numeric_id = as.numeric(as.factor(new_id)))
+table(df_version1$numeric_id, useNA="ifany")
+```
+
+```{r model 1}
 # Regress price on all characteristics except the characteristic of interest, take the residuals, and separately plot the mean for high- & low-renewable plans at regular time intervals pre/post policy change 
 # plot the difference between the high-renewable and low-renewable means 
-colnames(df_version1)
-skimr::skim(df_version1)
+# colnames(df_version1)
+# skimr::skim(df_version1)
+# Make it an unordered factor
+df_version1$incentive_simple <- factor(df_version1$incentive_simple, ordered = FALSE)
+# Set the reference to "None"
+df_version1$incentive_simple <- relevel(df_version1$incentive_simple, ref = "None")
+# summary(df_version1$variable_rate_1)
+#    Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+#  0.0180  0.0959  0.1125  0.1206  0.1369  0.2299 
+#  sd(df_version1$variable_rate_1)
+#  0.03122959
+ table(df_version1$early_termination_fee) # no need to demean
+ mean(df_version1$estimated_monthly_cost) # demean
+ mean(df_version1$estimated_savings) # demean
+ mean(df_version1$contract_term_1) # demean
+ table(df_version1$load_factor)
 
-round_up_3 <- function(x) {
-  ceiling(x * 1000) / 1000
-}
+ df_version1 %<>%
+  mutate(
+    demean_estimated_monthly_cost = estimated_monthly_cost - mean(estimated_monthly_cost, na.rm = TRUE),
+    demean_estimated_savings      = estimated_savings - mean(estimated_savings, na.rm = TRUE),
+    demean_contract_term_1        = contract_term_1 - mean(contract_term_1, na.rm = TRUE)
+  )
+
 
 # 1. Run the regression (excluding the characteristic of interest, high_renewable)
 model_fe <- feols(
   variable_rate_1 ~
-    i(TDU_service_territory) +
-    contract_term_1 + contract_2 +
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
     early_termination_fee +
-    i(supplier) +
-    i(incentive_simple) + 
-    i(eligibility_restriction) +
+    i(incentive_simple, ref = "None") + 
+    i(eligibility_restriction, ref = "No") +
+    load_factor +
     enroll_online + new_customer_only +
-    estimated_monthly_cost + estimated_savings + year
-
+    # demean_estimated_monthly_cost + demean_estimated_savings 
+  + year 
+  + i(season, ref = "summer")
+  | supplier
   ,
   data = df_version1,
   vcov = "hetero"   # White/HC robust SEs
 )
-
+summary(model_fe)
 round_up_3(summary(model_fe)$coeftable)
 
 # 2. Get residuals and add them to df
@@ -389,7 +474,879 @@ ggplot(diff_resid, aes(x = time_period, y = diff)) +
   scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m") +
   theme_minimal()
 
+```
+```{r model 2}
+table(df_version1$giftcard_amount)
+mean(df_version1$giftcard_amount)
+colnames(df_version1)
 
-# drop 0.5 percent for this graph (below 35% and 100%)
-# test plan ids and wo supplier fixed effects 
+# 1. Run the regression (excluding the characteristic of interest, high_renewable)
+model_fe <- feols(
+  variable_rate_1 ~
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline +
+    charity +
+    gift_card +
+    giftcard_amount + 
+    homedepot +
+    opt_in +
+    airline +
+    rebate +
+    shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + 
+    enroll_online + new_customer_only +
+    demean_estimated_monthly_cost + demean_estimated_savings + year
+  | supplier + new_id
+  ,
+  data = df_version1,
+  vcov = "hetero"   # White/HC robust SEs
+)
+summary(model_fe)
+round_up_3(summary(model_fe)$coeftable)
+
+# 2. Get residuals and add them to df
+df_version1 <- df_version1 %>%
+  mutate(resid_price = resid(model_fe))
+
+# 3. Compute average residual price for high vs low renewable, by September 14 2021 is the treatment date
+# (replace `date` or `month` with your actual time variable)
+avg_resid <- df_version1 %>%
+  group_by(time_period = floor_date(Date, "month"), high_renewable) %>%
+  summarise(mean_resid = mean(resid_price, na.rm = TRUE), .groups = "drop")
+
+# 4. Compute the difference (high - low)
+diff_resid <- avg_resid %>%
+  pivot_wider(names_from = high_renewable, values_from = mean_resid, names_prefix = "renewable_") %>%
+  mutate(diff = renewable_1 - renewable_0)
+
+# 5. Plot average residuals for each group
+treatment_date <- as.Date("2021-09-14")
+
+ggplot(avg_resid, aes(x = time_period, y = mean_resid, color = factor(high_renewable))) +
+  geom_line(linewidth = 1.1) +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  annotate("text",
+           x = treatment_date, y = max(avg_resid$mean_resid, na.rm = TRUE),
+           label = "Treatment (2021-09-14)", vjust = -0.5, angle = 90, size = 3) +
+  scale_color_manual(
+    values = c("0" = "gray40", "1" = "darkgreen"),
+    breaks = c("0","1"),
+    labels = c("Low renewable", "High renewable")
+  ) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m") +
+  labs(
+    x = "Time",
+    y = "Residualized price",
+    color = "Plan type",
+    title = "Residualized Price Trends: High vs. Low Renewable Plans",
+    subtitle = "Vertical line marks treatment on 2021-09-14"
+  ) +
+  theme_minimal()
+
+# 6. Plot the difference between groups (High – Low)
+# 1) Make sure time_period is Date (if it came from floor_date it's already Date;
+# if it's character or factor, coerce)
+diff_resid <- diff_resid %>%
+  mutate(time_period = as.Date(time_period))
+
+# 2) Set your treatment date
+treatment_date <- as.Date("2021-09-14")
+
+# 3) Plot
+ggplot(diff_resid, aes(x = time_period, y = diff)) +
+  geom_line(color = "steelblue", linewidth = 1.1) +
+  geom_hline(yintercept = 0, linetype = "dotted") +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  labs(
+    x = "Time",
+    y = "High – Low renewable residual price difference",
+    title = "Difference in Residualized Mean Prices (High – Low Renewable)",
+    subtitle = "Dashed line: treatment on 2021-09-14"
+  ) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m") +
+  theme_minimal()
+
+```
+```{r model 3}
+colnames(df_version1)
+
+# 1. Run the regression (excluding the characteristic of interest, high_renewable)
+model_fe <- feols(
+  variable_rate_1 ~
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    charity +
+    combined_incentive +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + 
+    enroll_online + new_customer_only +
+    demean_estimated_monthly_cost + demean_estimated_savings + year
+  | supplier + new_id
+  ,
+  data = df_version1,
+  vcov = "hetero"   # White/HC robust SEs
+)
+summary(model_fe)
+round_up_3(summary(model_fe)$coeftable)
+
+# 2. Get residuals and add them to df
+df_version1 <- df_version1 %>%
+  mutate(resid_price = resid(model_fe))
+
+# 3. Compute average residual price for high vs low renewable, by September 14 2021 is the treatment date
+# (replace `date` or `month` with your actual time variable)
+avg_resid <- df_version1 %>%
+  group_by(time_period = floor_date(Date, "month"), high_renewable) %>%
+  summarise(mean_resid = mean(resid_price, na.rm = TRUE), .groups = "drop")
+
+# 4. Compute the difference (high - low)
+diff_resid <- avg_resid %>%
+  pivot_wider(names_from = high_renewable, values_from = mean_resid, names_prefix = "renewable_") %>%
+  mutate(diff = renewable_1 - renewable_0)
+
+# 5. Plot average residuals for each group
+treatment_date <- as.Date("2021-09-14")
+
+ggplot(avg_resid, aes(x = time_period, y = mean_resid, color = factor(high_renewable))) +
+  geom_line(linewidth = 1.1) +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  annotate("text",
+           x = treatment_date, y = max(avg_resid$mean_resid, na.rm = TRUE),
+           label = "Treatment (2021-09-14)", vjust = -0.5, angle = 90, size = 3) +
+  scale_color_manual(
+    values = c("0" = "gray40", "1" = "darkgreen"),
+    breaks = c("0","1"),
+    labels = c("Low renewable", "High renewable")
+  ) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m") +
+  labs(
+    x = "Time",
+    y = "Residualized price",
+    color = "Plan type",
+    title = "Residualized Price Trends: High vs. Low Renewable Plans",
+    subtitle = "Vertical line marks treatment on 2021-09-14"
+  ) +
+  theme_minimal()
+
+# 6. Plot the difference between groups (High – Low)
+# 1) Make sure time_period is Date (if it came from floor_date it's already Date;
+# if it's character or factor, coerce)
+diff_resid <- diff_resid %>%
+  mutate(time_period = as.Date(time_period))
+
+# 2) Set your treatment date
+treatment_date <- as.Date("2021-09-14")
+
+# 3) Plot
+ggplot(diff_resid, aes(x = time_period, y = diff)) +
+  geom_line(color = "steelblue", linewidth = 1.1) +
+  geom_hline(yintercept = 0, linetype = "dotted") +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  labs(
+    x = "Time",
+    y = "High – Low renewable residual price difference",
+    title = "Difference in Residualized Mean Prices (High – Low Renewable)",
+    subtitle = "Dashed line: treatment on 2021-09-14"
+  ) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m") +
+  theme_minimal()
+
+```
+
+```{r plan id frequency plot}
+id_counts <- df_version1 %>%
+  group_by(new_id) %>%
+  summarise(count = n(), .groups = "drop")
+
+summary(id_counts$count)
+#  Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+# 1.000   2.000   4.000   9.666  13.000 194.000 
+# Most plans repeat four days.
+
+
+ggplot(id_counts, aes(x = reorder(new_id, -count), y = count)) +
+  geom_col(fill = "steelblue") +
+  labs(
+    title = "Number of Records per new_id",
+    x = "Number of new_id",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_blank())  # Hide labels if too many IDs
+
+```
+
+
+```{r plot daily number of ids}
+daily_counts <- df_version1 %>%
+  group_by(Date) %>%
+  summarise(count = n(), .groups = "drop")
+
+summary(daily_counts$count)
+   # Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+   # 1.00   15.00   27.00   31.07   48.00   78.00 
+# Most days have 27 plans posted.
+
+
+treatment_date <- as.Date("2021-09-14")
+
+ggplot(daily_counts, aes(x = Date, y = count)) +
+  geom_col(fill = "steelblue") +
+  geom_vline(xintercept = as.numeric(treatment_date), 
+             linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans per Day",
+    x = "Date",
+    y = "Number of Plans"
+  ) +
+  theme_minimal()
+
+
+```
+
+```{r mean and median contract terms over time}
+daily_counts <- df_version1 %>%
+  group_by(Date) %>%
+  summarise(mean = mean(contract_term_1), median = median(contract_term_1))
+
+table(df_version1$contract_term_1)
+ #   4    5    6    7    8    9   10   11   12   13   14   15   16   17   18   19   20   22   24   25   26   27   28   30   32   33   34   36 
+ # 112  206 1826  198  215  159  243  277 7695  268  416   82  117   20 1904   11   93   27 3672   50   39   28   52  232  132   53   36 1972 
+
+daily_long <- daily_counts %>%
+  pivot_longer(cols = c(mean, median), names_to = "stat", values_to = "value")
+
+ggplot(daily_counts, aes(x = Date)) +
+  # Mean as a line
+  geom_line(aes(y = mean, color = "Mean"), size = 1) +
+  # Median as points
+  geom_point(aes(y = median, color = "Median"), size = 2) +
+  # Vertical line for treatment date
+  geom_vline(xintercept = as.numeric(as.Date("2021-09-14")),
+             linetype = "dashed", color = "red") +
+  labs(
+    title = "Mean and Median Contract Term per Day",
+    x = "Date",
+    y = "Contract Term (months)",
+    color = "Statistic"
+  ) +
+  theme_minimal() +
+  scale_color_manual(values = c("Mean" = "steelblue", "Median" = "darkorange"))
+
+weekly_counts <- df_version1 %>%
+  group_by(week) %>%
+  summarise(mean = mean(contract_term_1), median = median(contract_term_1))
+
+weekly_long <- weekly_counts %>%
+  pivot_longer(cols = c(mean, median), names_to = "stat", values_to = "value")
+
+# Calculate the treatment week
+treatment_week <- df_version1 %>%
+  filter(Date == as.Date("2021-09-14")) %>%
+  pull(week) %>%
+  unique()
+
+# Plot
+ggplot(weekly_counts, aes(x = week)) +
+  geom_line(aes(y = mean, color = "Mean"), size = 1) +
+  geom_point(aes(y = median, color = "Median"), size = 2) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Mean and Median Contract Term per Week",
+    x = "Week (starting Monday)",
+    y = "Contract Term (months)",
+    color = "Statistic"
+  ) +
+  theme_minimal() +
+  scale_color_manual(values = c("Mean" = "steelblue", "Median" = "darkorange"))
+```
+
+```{r number of plans with airline miles over time}
+## 1) Count airline-miles plans per week
+weekly_counts <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    count = sum(airline == 1, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+## 2) (Optional) ensure all weeks appear (zeros where no plans)
+all_weeks <- tibble(week = seq(min(df_version1$week), max(df_version1$week)))
+weekly_counts <- all_weeks %>%
+  left_join(weekly_counts, by = "week") %>%
+  mutate(count = replace_na(count, 0L))
+
+## 3) Compute treatment_week aligned to your week counter (Mon start)
+treatment_week <- {
+  week_start_vec <- floor_date(df_version1$Date, unit = "week", week_start = 1)
+  first_week_start <- min(week_start_vec)
+  as.integer(difftime(floor_date(as.Date("2021-09-14"), "week", week_start = 1),
+                      first_week_start, units = "weeks")) + 1
+}
+
+## 4) Plot
+ggplot(weekly_counts, aes(x = week, y = count)) +
+  geom_line(size = 1) +
+  geom_point(size = 1.8) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans with Airline Miles Incentives per Week",
+    x = "Week (starting Monday)",
+    y = "Count of plans"
+  ) +
+  theme_minimal()
+```
+
+```{r number of plans with donation over time}
+## 1) Count donation plans per week
+weekly_counts <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    count = sum(charity == 1, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+## 2) (Optional) ensure all weeks appear (zeros where no plans)
+all_weeks <- tibble(week = seq(min(df_version1$week), max(df_version1$week)))
+weekly_counts <- all_weeks %>%
+  left_join(weekly_counts, by = "week") %>%
+  mutate(count = replace_na(count, 0L))
+
+## 3) Compute treatment_week aligned to your week counter (Mon start)
+treatment_week <- {
+  week_start_vec <- floor_date(df_version1$Date, unit = "week", week_start = 1)
+  first_week_start <- min(week_start_vec)
+  as.integer(difftime(floor_date(as.Date("2021-09-14"), "week", week_start = 1),
+                      first_week_start, units = "weeks")) + 1
+}
+
+## 4) Plot
+ggplot(weekly_counts, aes(x = week, y = count)) +
+  geom_line(size = 1) +
+  geom_point(size = 1.8) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans with Donation Incentives per Week",
+    x = "Week (starting Monday)",
+    y = "Count of plans"
+  ) +
+  theme_minimal()
+```
+
+```{r number of plans with rebate over time}
+## 1) Count donation plans per week
+weekly_counts <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    count = sum(rebate == 1, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+## 2) (Optional) ensure all weeks appear (zeros where no plans)
+all_weeks <- tibble(week = seq(min(df_version1$week), max(df_version1$week)))
+weekly_counts <- all_weeks %>%
+  left_join(weekly_counts, by = "week") %>%
+  mutate(count = replace_na(count, 0L))
+
+## 3) Compute treatment_week aligned to your week counter (Mon start)
+treatment_week <- {
+  week_start_vec <- floor_date(df_version1$Date, unit = "week", week_start = 1)
+  first_week_start <- min(week_start_vec)
+  as.integer(difftime(floor_date(as.Date("2021-09-14"), "week", week_start = 1),
+                      first_week_start, units = "weeks")) + 1
+}
+
+## 4) Plot
+ggplot(weekly_counts, aes(x = week, y = count)) +
+  geom_line(size = 1) +
+  geom_point(size = 1.8) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans with Rebate Incentives per Week",
+    x = "Week (starting Monday)",
+    y = "Count of plans"
+  ) +
+  theme_minimal()
+```
+
+```{r number of plans with shop/dine over time}
+## 1) Count donation plans per week
+weekly_counts <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    count = sum(shop_dine == 1, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+## 2) (Optional) ensure all weeks appear (zeros where no plans)
+all_weeks <- tibble(week = seq(min(df_version1$week), max(df_version1$week)))
+weekly_counts <- all_weeks %>%
+  left_join(weekly_counts, by = "week") %>%
+  mutate(count = replace_na(count, 0L))
+
+## 3) Compute treatment_week aligned to your week counter (Mon start)
+treatment_week <- {
+  week_start_vec <- floor_date(df_version1$Date, unit = "week", week_start = 1)
+  first_week_start <- min(week_start_vec)
+  as.integer(difftime(floor_date(as.Date("2021-09-14"), "week", week_start = 1),
+                      first_week_start, units = "weeks")) + 1
+}
+
+## 4) Plot
+ggplot(weekly_counts, aes(x = week, y = count)) +
+  geom_line(size = 1) +
+  geom_point(size = 1.8) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans with Shop/Dine Incentives per Week",
+    x = "Week (starting Monday)",
+    y = "Count of plans"
+  ) +
+  theme_minimal()
+```
+```{r incentive composition by suppliers}
+incentive_summary <- df_version1 %>%
+  group_by(supplier, incentive_simple) %>%
+  summarise(count = n(), .groups = "drop")
+
+ggplot(incentive_summary, aes(x = supplier, y = count, fill = incentive_simple)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "Number of Plans by Incentive Type per Supplier",
+    x = "Supplier",
+    y = "Count of Plans",
+    fill = "Incentive Type"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+
+# 1. Group small suppliers into "Other"
+supplier_counts <- df_version1 %>%
+  count(supplier, name = "total")
+
+df_version1 <- df_version1 %>%
+  left_join(supplier_counts, by = "supplier") %>%
+  mutate(supplier_grouped = if_else(total < 50, "Other", supplier))
+
+# 2. Summarize share of each incentive type per supplier
+incentive_share <- df_version1 %>%
+  group_by(supplier_grouped, incentive_simple) %>%
+  summarise(count = n(), .groups = "drop") %>%
+  group_by(supplier_grouped) %>%
+  mutate(share = count / sum(count)) %>%
+  ungroup()
+
+# 3. Order suppliers by size (optional)
+incentive_share <- incentive_share %>%
+  mutate(supplier_grouped = fct_reorder(supplier_grouped, -share, sum))
+
+# 4. Plot
+# Custom color vector (up to ~12–15 distinct tones)
+custom_colors <- c(
+  "#66c2a5", "#fc8d62", "#8da0cb", "#e78ac3",
+  "#a6d854", "#ffd92f", "#e5c494", "#b3b3b3",
+  "#1b9e77", "#d95f02", "#7570b3", "#e7298a"
+)
+
+ggplot(incentive_share, aes(x = supplier_grouped, y = share, fill = incentive_simple)) +
+  geom_col(position = "fill") +
+  scale_y_continuous(labels = percent_format()) +
+  scale_fill_manual(values = custom_colors) +
+  labs(
+    title = "Share of Incentive Types per Supplier",
+    x = "Supplier",
+    y = "Share of Plans",
+    fill = "Incentive Type"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "right"
+  )
+
+```
+
+```{r supplier composition per week}
+# 22 suppliers
+#    supplier                                n
+#  1 Ambit Energy                         1368
+#  2 CT Gas & Electric, Inc.              3278
+#  3 Choice Energy, LLC                    554
+#  4 Clearview Electric, Inc.               28
+#  5 Constellation NewEnergy, Inc.         743
+#  6 Direct Energy                        1579
+#  7 Discount Power, Inc.                  453
+#  8 Energy Rewards                        567
+#  9 Liberty Power Holdings, LLC           894
+# 10 Major Energy Electric Services, LLC  1174
+# 11 Mega Energy of New England, LLC        19
+# 12 National Gas & Electric, LLC           21
+# 13 North American Power                 1007
+# 14 Public Power, LLC                    1892
+# 15 Residents Energy, LLC                  10
+# 16 Starion Energy, Inc.                  171
+# 17 Sunwave Gas & Power                   923
+# 18 Think Energy                         1101
+# 19 Town Square Energy                    698
+# 20 Verde Energy USA, Inc.               1146
+# 21 Viridian Energy, LLC                  372
+# 22 XOOM Energy Connecticut, LLC         2137
+
+supplier_summary <- df_version1 %>%
+  group_by(week, supplier) %>%
+  summarise(count = n(), .groups = "drop")
+
+ggplot(supplier_summary, aes(x = week, y = count, color = supplier)) +
+  geom_line(size = 1) +
+  geom_point(size = 1.5) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans with Shop/Dine Incentives per Week",
+    x = "Week (starting Monday)",
+    y = "Count of Plans",
+    color = "Supplier"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "right",
+    legend.key.height = unit(0.6, "cm"),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+# 1) Count plans per week × supplier
+supplier_week <- df_version1 %>%
+  group_by(week, supplier) %>%
+  summarise(count = n(), .groups = "drop")
+
+# 2) Keep the top 7 suppliers *within each week*
+top7_week <- supplier_week %>%
+  group_by(week) %>%
+  mutate(rank = min_rank(desc(count))) %>%
+  filter(rank <= 7) %>%         # note: ties may yield >7 rows
+  ungroup()
+
+# 3) Plot (same style as before)
+ggplot(top7_week, aes(x = week, y = count, color = supplier)) +
+  geom_line(size = 1) +
+  geom_point(size = 1.6) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  scale_color_viridis_d(option = "D") +  # "D" or "C" look great; try "A" for a more vibrant look
+  labs(
+    title = "Top 7 Suppliers per Week — Number of Plans",
+    x = "Week (starting Monday)",
+    y = "Count of Plans",
+    color = "Supplier"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "right",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+
+# 1) Calculate number of plans per supplier × year-month
+supplier_month <- df_version1 %>%
+  group_by(year_month, supplier) %>%
+  summarise(count = n(), .groups = "drop")
+
+# 2) Compute share of each supplier within each month
+supplier_share <- supplier_month %>%
+  group_by(year_month) %>%
+  mutate(share = count / sum(count)) %>%
+  ungroup()
+
+# 3) Plot monthly shares
+ggplot(supplier_share, aes(x = year_month, y = share, fill = supplier)) +
+  geom_col(position = "fill") +
+  scale_y_continuous(labels = percent_format()) +
+  scale_fill_viridis_d(option = "C") +
+  labs(
+    title = "Share of Plans by Supplier (Monthly)",
+    x = "Year-Month",
+    y = "Share of Plans",
+    fill = "Supplier"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "right"
+  )
+
+```
+
+```{r number of plans with 100% renewables over time}
+renewable_summary <- df_version1 %>%
+  group_by(week) %>%
+  summarise(count = sum(percent_renewable==1), .groups = "drop")
+
+ggplot(renewable_summary, aes(x = week, y = count)) +
+  geom_line(size = 1) +
+  geom_point(size = 1.5) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans with 100% renewable marks per Week",
+    x = "Week (starting Monday)",
+    y = "Count of Plans",
+    color = "Supplier"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "right",
+    legend.key.height = unit(0.6, "cm"),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+renewable_summary <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    count_renewable = sum(percent_renewable == 1, na.rm = TRUE),
+    total = n(),
+    share = count_renewable / total,
+    .groups = "drop"
+  )
+
+ggplot(renewable_summary, aes(x = week, y = share)) +
+  geom_line(size = 1, color = "steelblue") +
+  geom_point(size = 1.5, color = "steelblue") +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  scale_y_continuous(labels = percent_format()) +
+  labs(
+    title = "Share of Plans with 100% Renewable Marks per Week",
+    x = "Week (starting Monday)",
+    y = "Share of Plans (%)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+```{r enroll online}
+table(df_version1$enroll_online)
+# 1) Weekly summary of online enrollment
+enroll_summary <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    count_online = sum(enroll_online == "True", na.rm = TRUE),
+    total = n(),
+    share = count_online / total,
+    .groups = "drop"
+  )
+
+# 2) Plot A: Count of plans with online enrollment
+ggplot(enroll_summary, aes(x = week, y = count_online)) +
+  geom_line(size = 1, color = "steelblue") +
+  geom_point(size = 1.5, color = "steelblue") +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans with Online Enrollment per Week",
+    x = "Week (starting Monday)",
+    y = "Count of Plans"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+# 3) Plot B: Share of plans with online enrollment
+ggplot(enroll_summary, aes(x = week, y = share)) +
+  geom_line(size = 1, color = "steelblue") +
+  geom_point(size = 1.5, color = "steelblue") +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  scale_y_continuous(labels = percent_format()) +
+  labs(
+    title = "Share of Plans with Online Enrollment per Week",
+    x = "Week (starting Monday)",
+    y = "Share of Plans (%)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+```{r number of plans with load factor over time}
+table(df_version1$load_factor)
+
+# 1) Weekly summary of online enrollment
+loadfactor_summary <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    count_online = sum(load_factor == 1, na.rm = TRUE),
+    total = n(),
+    share = count_online / total,
+    .groups = "drop"
+  )
+
+# 2) Plot A: Count of plans with online enrollment
+ggplot(loadfactor_summary, aes(x = week, y = count_online)) +
+  geom_line(size = 1, color = "steelblue") +
+  geom_point(size = 1.5, color = "steelblue") +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans with load factor per Week",
+    x = "Week (starting Monday)",
+    y = "Count of Plans"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+# 3) Plot B: Share of plans with load factors
+ggplot(enroll_summary, aes(x = week, y = share)) +
+  geom_line(size = 1, color = "steelblue") +
+  geom_point(size = 1.5, color = "steelblue") +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  scale_y_continuous(labels = percent_format()) +
+  labs(
+    title = "Share of Plans with load factors per Week",
+    x = "Week (starting Monday)",
+    y = "Share of Plans (%)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+
+table(df_version1$load_amount, useNA = "ifany")
+# 1) Summarize mean and median per week
+load_summary <- df_version1 %>%
+  group_by(week) %>%
+  filter(load_factor==1) %>% 
+  summarise(
+    mean_load = mean(load_amount, na.rm = TRUE),
+    median_load = median(load_amount, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# 2) Plot both mean (line) and median (points)
+ggplot(load_summary, aes(x = week)) +
+  geom_line(aes(y = mean_load, color = "Mean"), size = 1) +
+  geom_point(aes(y = median_load, color = "Median"), size = 2) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Weekly Mean and Median of Load Amount",
+    x = "Week (starting Monday)",
+    y = "Load Amount",
+    color = "Statistic"
+  ) +
+  scale_color_manual(values = c("Mean" = "steelblue", "Median" = "darkorange")) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "right",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+
+```{r number of plans with new customer only}
+table(df_version1$new_customer_only)
+
+# 1) Weekly summary of online enrollment
+newcust_summary <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    count_online = sum(new_customer_only == "True", na.rm = TRUE),
+    total = n(),
+    share = count_online / total,
+    .groups = "drop"
+  )
+
+# 2) Plot A: Count of plans with online enrollment
+ggplot(newcust_summary, aes(x = week, y = count_online)) +
+  geom_line(size = 1, color = "steelblue") +
+  geom_point(size = 1.5, color = "steelblue") +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Number of Plans with new customer only per Week",
+    x = "Week (starting Monday)",
+    y = "Count of Plans"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+# 3) Plot B: Share of plans with new customer only
+ggplot(enroll_summary, aes(x = week, y = share)) +
+  geom_line(size = 1, color = "steelblue") +
+  geom_point(size = 1.5, color = "steelblue") +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  scale_y_continuous(labels = percent_format()) +
+  labs(
+    title = "Share of Plans with New Customer Only per Week",
+    x = "Week (starting Monday)",
+    y = "Share of Plans (%)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+```{r mean and median monthly cost}
+colnames(df_version1)
+# 1) Summarize mean and median per week
+load_summary <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    mean_load = mean(estimated_monthly_cost, na.rm = TRUE),
+    median_load = median(estimated_monthly_cost, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# 2) Plot both mean (line) and median (points)
+ggplot(load_summary, aes(x = week)) +
+  geom_line(aes(y = mean_load, color = "Mean"), size = 1) +
+  geom_point(aes(y = median_load, color = "Median"), size = 2) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Weekly Mean and Median of monthly cost",
+    x = "Week (starting Monday)",
+    y = "Load Amount",
+    color = "Statistic"
+  ) +
+  scale_color_manual(values = c("Mean" = "steelblue", "Median" = "darkorange")) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "right",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+```{r mean and median monthly savings}
+colnames(df_version1)
+# 1) Summarize mean and median per week
+load_summary <- df_version1 %>%
+  group_by(week) %>%
+  summarise(
+    mean_load = mean(estimated_savings, na.rm = TRUE),
+    median_load = median(estimated_savings, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# 2) Plot both mean (line) and median (points)
+ggplot(load_summary, aes(x = week)) +
+  geom_line(aes(y = mean_load, color = "Mean"), size = 1) +
+  geom_point(aes(y = median_load, color = "Median"), size = 2) +
+  geom_vline(xintercept = treatment_week, linetype = "dashed", color = "red") +
+  labs(
+    title = "Weekly Mean and Median of monthly cost",
+    x = "Week (starting Monday)",
+    y = "Load Amount",
+    color = "Statistic"
+  ) +
+  scale_color_manual(values = c("Mean" = "steelblue", "Median" = "darkorange")) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "right",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
 ```

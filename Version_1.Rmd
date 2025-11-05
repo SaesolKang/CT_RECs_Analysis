@@ -9,36 +9,53 @@ Also plot the difference between the high-renewable and low-renewable means
 
 ```{r setup}
 knitr::opts_chunk$set(echo = TRUE)
-df_version1 <- readRDS("df_trimmed.rds")
-pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis)
+# df_version1 <- readRDS("df_trimmed.rds")
+df_version1 <- readRDS("df_version1.rds")
+pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis, skimr, did, DIDmultiplegt, rdrobust)
 
 options(max.print = 100000)  # set to 100k
 
 round_up_3 <- function(x) {
   ceiling(x * 1000) / 1000
 }
+treatment_date <- as.Date("2021-09-14")
 
 ```
 
 ```{r week&month variable}
 df_version1 <- df_version1 %>%
   mutate(
-    # Find the Monday of each date’s week
+    # ----- Weeks (unchanged) -----
     week_start = floor_date(Date, unit = "week", week_start = 1),
+    week       = as.integer(difftime(week_start, min(week_start), units = "weeks")) + 1,
+    week_f     = factor(week),
 
-    # Create a sequential week counter starting from 1
-    week = as.integer(difftime(week_start, min(week_start), units = "weeks")) + 1,
+    # ----- Months (sequential, like weeks) -----
+    month_start = floor_date(Date, unit = "month"),
 
-    # Month number (1–12)
-    month = month(Date),
+    # Option A (simple & robust): dense rank by calendar month
+    month_seq   = dplyr::dense_rank(month_start),      # 1,2,3,... in chronological order
+    month_seq_f = factor(month_seq),
 
-    # Month label (Jan, Feb, …)
-    month_label = month(Date, label = TRUE, abbr = TRUE),
+    # Keep cyclical month-of-year for season/controls
+    month_in_year  = lubridate::month(Date),                  # 1..12
+    month_in_year_f = factor(month_in_year),
+    month_label    = lubridate::month(Date, label = TRUE, abbr = TRUE),
 
-    # Year-month for easier plotting or grouping
-    year_month = format(Date, "%Y-%m")
+    # Canonical year-month label (aligned to month_start)
+    year_month = format(month_start, "%Y-%m"),
+
+    year   = as.integer(format(Date, "%Y")),
+    year_f = factor(year)
   ) %>%
-  select(Date, week_start, week, month, month_label, year_month, everything())
+  select(
+    Date,
+    week_start, week, week_f,
+    month_start, month_seq, month_seq_f,
+    month_in_year, month_in_year_f, month_label,
+    year_month, year, year_f,
+    everything()
+  )
 
 df_version1 <- df_version1 %>%
   mutate(
@@ -51,6 +68,30 @@ df_version1 <- df_version1 %>%
       TRUE ~ NA_character_
     )
   )
+
+
+# Replace NA with 0 for consistency
+df_version1 %<>% mutate(
+  variable_rate_2 = ifelse(is.na(variable_rate_2), 0, variable_rate_2),
+  contract_term_2 = ifelse(is.na(contract_term_2), 0, contract_term_2),
+                        )
+df_version1 %<>% filter(percent_renewable!=0.5) %>% mutate(high_renewable = ifelse(percent_renewable<1, 0, 1)) 
+df_version1 %<>% mutate(contract_2 = ifelse( (contract_term_2!=0 & variable_rate_2!=0), 1, 0)) 
+
+ df_version1 %<>%
+  mutate(
+    demean_estimated_monthly_cost = estimated_monthly_cost - mean(estimated_monthly_cost, na.rm = TRUE),
+    demean_estimated_savings      = estimated_savings - mean(estimated_savings, na.rm = TRUE),
+    demean_contract_term_1        = contract_term_1 - mean(contract_term_1, na.rm = TRUE)
+  )
+
+treatment_date <- as.Date("2021-09-14")
+df_version1 %<>%  mutate(post = as.factor(ifelse(Date>=treatment_date, 1, 0)))
+
+# Generate a numeric id variable based on TDU, supplier, and plan id
+df_version1 %<>%
+  mutate(numeric_id = as.numeric(as.factor(new_id)))
+# table(df_version1$numeric_id, useNA="ifany")
 ```
 
 
@@ -58,36 +99,18 @@ df_version1 <- df_version1 %>%
 summary(df_version1)
 colSums(is.na(df_version1))
 
-df_version1 <- df_version1 %>%
-  mutate(year = as.numeric(format(Date, "%Y")))
 table(df_version1$year, useNA = "ifany")
 
-# Replace NA with 0 for consistency
-df_version1 %<>% mutate(
-  variable_rate_2 = ifelse(is.na(variable_rate_2), 0, variable_rate_2),
-  contract_term_2 = ifelse(is.na(contract_term_2), 0, contract_term_2),
-                        )
 table(df_version1$percent_renewable, useNA = "ifany")
-df_version1 %<>% filter(percent_renewable!=0.5) %>% mutate(high_renewable = ifelse(percent_renewable<1, 0, 1)) 
 table(df_version1$percent_renewable, df_version1$high_renewable, useNA = "ifany")
 table(df_version1$contract_term_1, useNA = "ifany")
 table(df_version1$contract_term_2, useNA = "ifany")
 table(df_version1$contract_term_1, df_version1$contract_term_2, useNA = "ifany")
 table(df_version1$variable_rate_1, df_version1$variable_rate_2, useNA = "ifany") # variable 2 rate is always 0.901.
 # use only one of contract_term_@ or variable_rate_2 because they are perfectly collinear.
-df_version1 %<>% mutate(contract_2 = ifelse( (contract_term_2!=0 & variable_rate_2!=0), 1, 0)) 
 table(df_version1$contract_2, df_version1$contract_term_2, useNA="ifany")
 table(df_version1$contract_2, df_version1$variable_rate_2, useNA="ifany")
 
-df_version1 %<>%
-  mutate(
-    load_amount = ifelse(
-      load_factor == 1,
-      # Extract two digits before % (e.g., 25 from "Save 25% on evenings")
-      as.numeric(str_extract(additional_incentives, "\\d{2}(?=%)")),
-      0
-    )
-  )
 
 table(df_version1$early_termination_fee, useNA = "ifany")
 #     0    45    50 
@@ -199,6 +222,7 @@ df_version1 %>%
 df_version1 %>% count(incentive_simple, eligibility_restriction, sort = TRUE)
 
 
+
 ```
 
 ```{r incentive distribution}
@@ -242,7 +266,7 @@ df_version1 %<>%
       tidyr::replace_na(0)
   )
 
-table(df_version1$gift_card, df_version1$giftcard_amount, useNA="ifany")
+# table(df_version1$gift_card, df_version1$giftcard_amount, useNA="ifany")
 
 # Check the proportion of Home Depot Gift Card
 table(df_version1$incentive_simple, df_version1$gift_card)
@@ -256,8 +280,14 @@ table(df_version1$incentive_simple, df_version1$gift_card)
 
 # load factor variable
 df_version1 %<>% mutate(load_factor = ifelse(str_detect(additional_incentives, "Load\\s*Factor"), 1, 0))
-table(df_version1$incentive_simple, df_version1$load_factor)
-
+df_version1 %<>%
+  mutate(
+    load_factor_num = str_extract(additional_incentives, "\\d+(?=%\\s*Load\\s*Factor)"),
+    load_factor_num = as.numeric(load_factor_num),
+    load_factor_num = replace_na(load_factor_num, 0)
+  )
+# table(df_version1$incentive_simple, df_version1$load_factor)
+table(df_version1$load_factor_num)
 
 # Check for a gap between the current date and the start date
 df_version1 %<>%
@@ -270,7 +300,7 @@ df_version1 %<>%
     # Compute gap relative to an existing Date column
     gap_date = effective_from - Date
   )
-table(df_version1$gap_date, df_version1$effective_from)
+# table(df_version1$gap_date, df_version1$effective_from)
 # Always negative! That means effective dates started before the dates these plans were promoted, so good I guess?
 df_version1 %<>%
   mutate(
@@ -285,7 +315,7 @@ df_version1 %<>%
     # Compute gap relative to an existing Date column
     gap_date2 = start_on - Date
   )
-table(df_version1$gap_date2, df_version1$start_on)
+# table(df_version1$gap_date2, df_version1$start_on)
 # Always positive! That means start dates are always later than the dates these plans were promoted, but does it matter?
 
 df_version1 %<>%
@@ -303,12 +333,23 @@ df_version1 %<>%
     # Compare directly to contract_term_1 (in months)
     fixed_term_diff = contract_term_1 - fixed_months_gap # How many more months does the contract term_1 have compared to the number of months until the rate stays fixed?
   )
-table(df_version1$fixed_months_gap, df_version1$fixed_term_diff)
+# table(df_version1$fixed_months_gap, df_version1$fixed_term_diff)
 # There are some plans where the contract term was shorter than the time period between the promotion date and the fixed rate end date, which is normal.
 # However, majority of plans have much more contract terms, which is good for customers but not factual? Discuss this.
 
 # Create a combined incentive variable for gift cards, rebates, airline miles, and shopping/dining rewards given the limited variation across suppliers
 df_version1 %<>% mutate(combined_incentive =ifelse(gift_card==1 | rebate==1 | airline==1 | shop_dine==1, 1, 0)) 
+
+df_version1 %<>%
+  mutate(
+    load_amount = ifelse(
+      load_factor == 1,
+      # Extract two digits before % (e.g., 25 from "Save 25% on evenings")
+      as.numeric(str_extract(additional_incentives, "\\d{2}(?=%)")),
+      0
+    )
+  )
+
 ```
 
 ```{r supplier}
@@ -356,11 +397,9 @@ lookup_tbl <- df_version1 %>%
 print(lookup_tbl, n = Inf)
 ```
 
-```{r id variable}
-# Generate a numeric id variable based on TDU, supplier, and plan id
-df_version1 %<>%
-  mutate(numeric_id = as.numeric(as.factor(new_id)))
-table(df_version1$numeric_id, useNA="ifany")
+```{r save RDS}
+saveRDS(df_version1, file="df_version1.rds")
+
 ```
 
 ```{r model 1}
@@ -377,19 +416,11 @@ df_version1$incentive_simple <- relevel(df_version1$incentive_simple, ref = "Non
 #  0.0180  0.0959  0.1125  0.1206  0.1369  0.2299 
 #  sd(df_version1$variable_rate_1)
 #  0.03122959
- table(df_version1$early_termination_fee) # no need to demean
- mean(df_version1$estimated_monthly_cost) # demean
- mean(df_version1$estimated_savings) # demean
- mean(df_version1$contract_term_1) # demean
- table(df_version1$load_factor)
-
- df_version1 %<>%
-  mutate(
-    demean_estimated_monthly_cost = estimated_monthly_cost - mean(estimated_monthly_cost, na.rm = TRUE),
-    demean_estimated_savings      = estimated_savings - mean(estimated_savings, na.rm = TRUE),
-    demean_contract_term_1        = contract_term_1 - mean(contract_term_1, na.rm = TRUE)
-  )
-
+ # table(df_version1$early_termination_fee) # no need to demean
+ # mean(df_version1$estimated_monthly_cost) # demean
+ # mean(df_version1$estimated_savings) # demean
+ # mean(df_version1$contract_term_1) # demean
+ # table(df_version1$load_factor)
 
 # 1. Run the regression (excluding the characteristic of interest, high_renewable)
 model_fe <- feols(
@@ -401,10 +432,9 @@ model_fe <- feols(
     i(eligibility_restriction, ref = "No") +
     load_factor +
     enroll_online + new_customer_only +
-    # demean_estimated_monthly_cost + demean_estimated_savings 
-  + year 
+    year_f  
   + i(season, ref = "summer")
-  | supplier
+  | supplier 
   ,
   data = df_version1,
   vcov = "hetero"   # White/HC robust SEs
@@ -497,9 +527,11 @@ model_fe <- feols(
     shop_dine +
     i(eligibility_restriction, ref = "No") +
     load_factor + 
+    load_factor_num +
     enroll_online + new_customer_only +
-    demean_estimated_monthly_cost + demean_estimated_savings + year
-  | supplier + new_id
+    year 
+  + i(season, ref = "summer")
+  | supplier
   ,
   data = df_version1,
   vcov = "hetero"   # White/HC robust SEs
@@ -583,9 +615,10 @@ model_fe <- feols(
     combined_incentive +
     i(eligibility_restriction, ref = "No") +
     load_factor + 
-    enroll_online + new_customer_only +
-    demean_estimated_monthly_cost + demean_estimated_savings + year
-  | supplier + new_id
+    enroll_online + new_customer_only 
+  + year
+  # + i(season, ref = "summer")
+  # | supplier 
   ,
   data = df_version1,
   vcov = "hetero"   # White/HC robust SEs
@@ -656,6 +689,7 @@ ggplot(diff_resid, aes(x = time_period, y = diff)) +
   theme_minimal()
 
 ```
+
 
 ```{r plan id frequency plot}
 id_counts <- df_version1 %>%
@@ -908,6 +942,7 @@ ggplot(weekly_counts, aes(x = week, y = count)) +
   ) +
   theme_minimal()
 ```
+
 ```{r incentive composition by suppliers}
 incentive_summary <- df_version1 %>%
   group_by(supplier, incentive_simple) %>%
@@ -969,6 +1004,377 @@ ggplot(incentive_share, aes(x = supplier_grouped, y = share, fill = incentive_si
     legend.position = "right"
   )
 
+```
+
+```{r incentive composition by high and low renewable}
+# --- 1. Data Aggregation & Label Positioning (Same as before) ---
+df_labeled_counts <- df_version1 %>%
+  group_by(high_renewable, incentive_simple) %>%
+  summarise(Count = n(), .groups = 'drop') %>%
+  group_by(high_renewable) %>%
+  mutate(
+    Cum_Count = cumsum(Count),
+    Label_Y = Cum_Count - 0.5 * Count
+  ) %>%
+  ungroup()
+
+# --- 2. Create the Stacked Bar Chart with the "Paired" Palette ---
+ggplot(df_labeled_counts, aes(
+  x = factor(high_renewable),
+  y = Count,
+  fill = incentive_simple
+)) +
+  
+  geom_bar(
+    position = "stack", 
+    stat = "identity",
+    color = "white"
+  ) +
+  
+  # Add text labels
+  geom_text(
+    aes(y = Label_Y, label = Count), 
+    color = "black", 
+    size = 3.5,
+    fontface = "bold"
+  ) +
+  
+  # 🎨 NEW COLOR SCHEME: "Paired" 🎨
+  # This palette offers 12 highly contrasting colors.
+  scale_fill_brewer(palette = "Paired") + 
+  
+  # Customize the labels and titles
+  labs(
+    title = "Actual Observation Count of Incentive Types by High Renewable Status",
+    x = "High Renewable Status",
+    y = "Total Observation Count",
+    fill = "Incentive Type"
+  ) +
+  
+  # Theme and axis settings
+  theme_minimal() +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05)))
+```
+```{r incentive proportion comparison}
+# --- 1. Data Aggregation & Proportion Calculation ---
+# This step calculates the proportion of each incentive type within its high_renewable group.
+df_proportions <- df_version1 %>%
+  # 1. Group by high_renewable, then incentive_simple, and count
+  group_by(high_renewable, incentive_simple) %>%
+  summarise(Count = n(), .groups = 'drop') %>%
+  
+  # 2. Re-group only by high_renewable to calculate proportions relative to the total of that group
+  group_by(high_renewable) %>%
+  mutate(
+    Proportion = Count / sum(Count), # Calculate the percentage share of each incentive type
+    # Calculate the vertical position for placing the label text in the center of each segment (for proportions)
+    Cum_Proportion = cumsum(Proportion),
+    Label_Y = Cum_Proportion - 0.5 * Proportion
+  ) %>%
+  ungroup()
+
+# --- 2. Create the Proportional Stacked Bar Chart with Paired Palette ---
+ggplot(df_proportions, aes(
+  # X-axis: The high_renewable status (0 or 1)
+  x = factor(high_renewable),
+  # Y-axis: The actual proportion value
+  y = Proportion,
+  # Fill: The high_renewable status, which will create the two colored bars
+  fill = factor(high_renewable)
+)) +
+  
+  # 1. Create the bar layer
+  geom_col(
+    position = "dodge", # 'dodge' ensures the two bars for each incentive are side-by-side
+    width = 0.8         # Controls bar width
+  ) +
+  
+  # 2. Add text labels to display the exact percentage on top of each bar
+  geom_text(
+    aes(label = scales::percent(Proportion, accuracy = 0.1)),
+    position = position_dodge(width = 0.8), # Ensures labels are centered over their bars
+    vjust = -0.5,
+    size = 3.5
+  ) +
+  
+  # 3. Use facet_wrap to create a separate panel for each incentive_simple category
+  facet_wrap(~ incentive_simple, scales = "free_x") +
+  
+  # 4. Customize the labels and titles
+  labs(
+    title = "Proportion of Plans by Incentive Type and High Renewable Status",
+    subtitle = "Comparing the proportion of each incentive within the 0 and 1 high_renewable groups.",
+    x = "High Renewable Status",
+    y = "Proportion of Plans (Percentage)",
+    fill = "High Renewable Status"
+  ) +
+  
+  # 5. Format the Y-axis as a percentage
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.1))) +
+  
+  # 6. Apply a clean theme and improve readability
+  theme_minimal() +
+  theme(
+    # Remove the x-axis label and tick marks from the individual facet plots
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    # Bold the facet strip text for better category identification
+    strip.text = element_text(face = "bold")
+  )
+
+```
+
+```{r monthly cost inspection}
+df_version1 %<>% mutate(monthly_cost = variable_rate_1*750, diff_cost = monthly_cost - estimated_monthly_cost)
+
+ggplot(df_version1, aes(x = estimated_monthly_cost, y = monthly_cost)) +
+  
+  # 1. Add the scatter plot points
+  # We set 'alpha' to a low value (e.g., 0.4) to make points
+  # transparent. This helps to show density and visualize
+  # "overplotting" where many points are on top of each other.
+  geom_point(alpha = 0.4, color = "black") +
+
+  # 4. Format the axes as dollars
+  scale_x_continuous(labels = scales::dollar) +
+  scale_y_continuous(labels = scales::dollar) +
+  
+  # 5. Add informative labels and a clean theme
+  labs(
+    title = "Actual Monthly Cost vs. Estimated Monthly Cost",
+    subtitle = "Each point represents one plan. Red dashed line shows perfect 1:1 estimation.",
+    x = "Estimated Monthly Cost",
+    y = "Computed Monthly Cost"
+  ) +
+  
+  # 6. Use a clean, minimal theme
+  theme_minimal() 
+
+table(df_version1$diff_cost, useNA = "ifany")
+
+
+df_outlier <- df_version1 %>%
+  filter(diff_cost > 1) 
+# 562 obs
+summary_id <- df_outlier %>% group_by(new_id) %>% summarise(n=n())
+summary_id2 <- df_version1 %>% filter(new_id %in% summary_id$new_id) %>% group_by(new_id) %>% summarise(n=n())
+
+table(df_outlier$high_renewable)
+table(df_outlier$supplier)
+table(df_outlier$incentive_simple)
+table(df_outlier$eligibility_restriction)
+table(df_outlier$year_month) # all from 2021 Jan or Feb
+table(df_outlier$contract_term_1)
+table(df_outlier$estimated_savings)
+
+saveRDS(df_outlier, file="df_outlier.rds")
+```
+
+```{r incentive switch}
+summary_incen <- df_version1 %>%
+  # 1. Create the after_treat variable
+  mutate(after_treat = ifelse(Date >= treatment_date, 1, 0)) %>%
+  
+  # 2. Group by each ID
+  group_by(new_id) %>%
+  
+  # 3. Summarise to create one row per ID
+  summarise(
+    # Get all unique non-NA incentives from the "before" period
+    before_vals = list(unique(incentive_simple[after_treat == 0 & !is.na(incentive_simple)])),
+    
+    # Get all unique non-NA incentives from the "after" period
+    after_vals  = list(unique(incentive_simple[after_treat == 1 & !is.na(incentive_simple)])),
+
+    # 4. Paste the unique values into a single string
+    # We use collapse = ", " to separate items. You can change this to ""
+    # to match your paste0 idea, but a comma is more readable.
+    incentive_before = ifelse(length(before_vals[[1]]) > 0, 
+                              paste(before_vals[[1]], collapse = ", "), 
+                              NA_character_),
+                              
+    incentive_after  = ifelse(length(after_vals[[1]]) > 0, 
+                              paste(after_vals[[1]], collapse = ", "), 
+                              NA_character_),
+    
+    # 5. Find incentives that are in 'after_vals' but NOT in 'before_vals'
+    new_incentives_list = list(setdiff(after_vals[[1]], before_vals[[1]])),
+    
+    new_incentive = ifelse(length(new_incentives_list[[1]]) > 0,
+                           paste(new_incentives_list[[1]], collapse = ", "),
+                           NA_character_)
+  ) %>%
+  
+  # 6. Select the final columns (ungroup() is automatic with summarise)
+  select(new_id, incentive_before, incentive_after, new_incentive)
+
+# By supplier
+summary_incen2 <- df_version1 %>%
+  # 1. Create the after_treat variable
+  mutate(after_treat = ifelse(Date >= treatment_date, 1, 0)) %>%
+  
+  # 2. Group by supplier and after_treat
+  group_by(supplier, after_treat) %>%
+  
+  # 3. Summarise to count ALL occurrences based on text patterns
+  summarise(
+    # Count how many rows contain "Gift " (summing the TRUEs from the logical vector)
+    count_gift_card_plans = sum(grepl("Gift ", incentive_simple), na.rm = TRUE),
+    
+    # Count how many rows contain "Charitable donation"
+    count_donation_plans = sum(grepl("Charitable donation", incentive_simple), na.rm = TRUE),
+    
+    .groups = 'drop' # Recommended to drop grouping after summarising
+  ) %>%
+  
+  # Select the final columns (already done above, but kept for clarity)
+  select(supplier, after_treat, count_gift_card_plans, count_donation_plans)
+table(df_version1$incentive_simple)
+
+# --- 1. Prepare and Tidy (Long Format) the Summary Data ---
+# 1. Pivot the data to create one row per incentive type per supplier/treatment group.
+df_long <- summary_incen2 %>%
+  pivot_longer(
+    cols = starts_with("count_"),         # Select the count columns
+    names_to = "incentive_type",          # Name the new column 'incentive_type'
+    values_to = "total_count"             # Name the new count column 'total_count'
+  ) %>%
+  # Clean up the incentive_type column names for better labels
+  mutate(
+    incentive_type = case_when(
+      incentive_type == "count_gift_card_plans" ~ "Gift Card Plans",
+      incentive_type == "count_donation_plans"  ~ "Charitable Donation Plans",
+      TRUE ~ incentive_type
+    )
+  )
+
+# --- 2. Create the Faceted Bar Chart ---
+ggplot(df_long, aes(
+  # X-axis: Incentive Type (Gift Card vs. Donation)
+  x = incentive_type,
+  # Y-axis: The calculated total count
+  y = total_count,
+  # Fill: The treatment status (0 or 1)
+  fill = factor(after_treat)
+)) +
+  
+  # Create the bar geometry
+  geom_col(
+    position = "dodge", # Place 'before' (0) and 'after' (1) bars side-by-side
+    width = 0.8
+  ) +
+  
+  # Add labels for counts on top of the bars
+  geom_text(
+    aes(label = total_count),
+    position = position_dodge(width = 0.8),
+    vjust = -0.3,
+    size = 3.5
+  ) +
+  
+  # 🎨 Facet the plot by Supplier 🎨
+  facet_wrap(~ supplier, scales = "free_y", ncol = 4) +
+  
+  # Customize Labels and Theme
+  labs(
+    title = "Incentive Plan Counts: Before (0) and After (1) Treatment",
+    subtitle = "Counts are total occurrences (not distinct types) by Supplier.",
+    x = "", # Clear the x-axis label as it's clear from the bars
+    y = "Total Number of Plans",
+    fill = "Treatment Status"
+  ) +
+  
+  # Rotate x-axis text to prevent overlap
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(face = "bold") # Supplier names in facets
+  )
+
+# Number of plans
+summary_incen3 <- df_version1 %>%
+  # 1. Create the after_treat variable
+  mutate(after_treat = ifelse(Date >= treatment_date, 1, 0)) %>%
+  
+  # 2. Group by supplier and after_treat
+  group_by(supplier, after_treat) %>%
+  
+  # 3. Summarise to count UNIQUE new_id values that meet the condition
+  summarise(
+    # Count how many UNIQUE new_id values have *at least one* "Gift " incentive plan
+    count_unique_gift_card_ids = n_distinct(
+      # Select the new_id only where the incentive_simple contains "Gift "
+      new_id[grepl("Gift ", incentive_simple)]
+    ),
+    
+    # Count how many UNIQUE new_id values have *at least one* "Charitable donation" incentive plan
+    count_unique_donation_ids = n_distinct(
+      # Select the new_id only where the incentive_simple contains "Charitable donation"
+      new_id[grepl("Charitable donation", incentive_simple)]
+    ),
+    
+    .groups = 'drop' # Recommended to drop grouping after summarising
+  ) %>%
+  
+  # Select the final columns
+  select(supplier, after_treat, count_unique_gift_card_ids, count_unique_donation_ids)
+
+df_long <- summary_incen3 %>%
+  pivot_longer(
+    cols = starts_with("count_"),         # Select the count columns
+    names_to = "incentive_type",          # Name the new column 'incentive_type'
+    values_to = "total_count"             # Name the new count column 'total_count'
+  ) %>%
+  # Clean up the incentive_type column names for better labels
+  mutate(
+    incentive_type = case_when(
+      incentive_type == "count_gift_card_plans" ~ "Gift Card Plans",
+      incentive_type == "count_donation_plans"  ~ "Charitable Donation Plans",
+      TRUE ~ incentive_type
+    )
+  )
+
+ggplot(df_long, aes(
+  # X-axis: Incentive Type (Gift Card vs. Donation)
+  x = incentive_type,
+  # Y-axis: The calculated total count
+  y = total_count,
+  # Fill: The treatment status (0 or 1)
+  fill = factor(after_treat)
+)) +
+  
+  # Create the bar geometry
+  geom_col(
+    position = "dodge", # Place 'before' (0) and 'after' (1) bars side-by-side
+    width = 0.8
+  ) +
+  
+  # Add labels for counts on top of the bars
+  geom_text(
+    aes(label = total_count),
+    position = position_dodge(width = 0.8),
+    vjust = -0.3,
+    size = 3.5
+  ) +
+  
+  # 🎨 Facet the plot by Supplier 🎨
+  facet_wrap(~ supplier, scales = "free_y", ncol = 4) +
+  
+  # Customize Labels and Theme
+  labs(
+    title = "Incentive Plan Counts: Before (0) and After (1) Treatment",
+    subtitle = "Counts are total occurrences (not distinct types) by Supplier.",
+    x = "", # Clear the x-axis label as it's clear from the bars
+    y = "Total Number of Plans",
+    fill = "Treatment Status"
+  ) +
+  
+  # Rotate x-axis text to prevent overlap
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(face = "bold") # Supplier names in facets
+  )
 ```
 
 ```{r supplier composition per week}
@@ -1083,6 +1489,13 @@ ggplot(supplier_share, aes(x = year_month, y = share, fill = supplier)) +
 renewable_summary <- df_version1 %>%
   group_by(week) %>%
   summarise(count = sum(percent_renewable==1), .groups = "drop")
+
+treatment_week <- {
+  week_start_vec <- floor_date(df_version1$Date, unit = "week", week_start = 1)
+  first_week_start <- min(week_start_vec)
+  as.integer(difftime(floor_date(as.Date("2021-09-14"), "week", week_start = 1),
+                      first_week_start, units = "weeks")) + 1
+}
 
 ggplot(renewable_summary, aes(x = week, y = count)) +
   geom_line(size = 1) +
@@ -1350,3 +1763,539 @@ ggplot(load_summary, aes(x = week)) +
     axis.text.x = element_text(angle = 45, hjust = 1)
   )
 ```
+
+Version 1. regress price on all control characteristics (can partial out), high renewable, time (week/month), post, time*post + (high renewable)*post+ (high renewable)*time + (high renewable)*time*post (coef of interest is (high renewable)*post) 
+Explore adding controls for season and electricity future prices
+
+```{r did week}
+colnames(df_version1)
+df_version1 <- df_version1 %>%
+  mutate(week_post = interaction(week_f, post), high_week = interaction(high_renewable, week_f))
+df_version1 %>% filter(Date==treatment_date) %>% pull(week) # 37
+
+
+# 1. Run the regression at the weekly level
+model_fe <- feols(
+  variable_rate_1 ~ 
+    # This single term correctly specifies all interactions
+    high_renewable * i(week_f, ref=36)  +
+    
+    # All your control variables
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline +  
+    charity +
+    gift_card +
+    giftcard_amount + 
+    homedepot +
+    opt_in +
+    rebate +
+    shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + 
+    enroll_online + new_customer_only +
+    i(season, ref = "summer")
+  # Fixed-effects
+  # This absorbs the main effects of time (week_f)
+  # and the time-by-post interaction (week_f:post)
+  |
+  week_f
+  # supplier
+  , 
+  
+  data = df_version1,
+  vcov = "hetero"  # White/HC robust SEs
+)
+summary(model_fe)
+round_up_3(summary(model_fe)$coeftable)
+
+
+# Extract coefficient table
+coef_table <- summary(model_fe)$coeftable %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("term")
+
+# Filter interaction terms with week_f
+plot_data <- coef_table %>%
+  filter(grepl("high_renewable:week_f::", term)) %>%
+  mutate(
+    month_seq = as.numeric(gsub("high_renewable:week_f::", "", term)),
+    conf_low = Estimate - 1.96 * `Std. Error`,
+    conf_high = Estimate + 1.96 * `Std. Error`
+  )
+
+# Create the plot
+ggplot(plot_data, aes(x = month_seq, y = Estimate)) +
+  geom_hline(yintercept = 0, color = "gray40", linetype = "dashed") +
+  geom_vline(xintercept = 36, color = "red", linetype = "dashed", linewidth = 1) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_point(color = "steelblue", size = 2) +
+  geom_ribbon(aes(ymin = conf_low, ymax = conf_high), alpha = 0.2, fill = "steelblue") +
+  labs(
+    x = "Week (relative to baseline = 36)",
+    y = "Effect of 100% Renewable (%)",
+    title = "Dynamic Effect of 100% Renewable on Price (w/o supplier FE)"
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+
+```{r gap between High and low renewable plans (week)}
+summary_price <- df_version1 %>%
+  group_by(high_renewable, week) %>%
+  summarise(avg_price = mean(variable_rate_1, na.rm = TRUE), .groups = "drop")
+
+ggplot(summary_price, aes(x = week, y = avg_price, color = factor(high_renewable))) +
+  geom_line(size = 1) +
+  geom_vline(xintercept = 36, color = "red", linetype = "dashed", linewidth = 1) +
+  labs(
+    x = "Week",
+    y = "Average Price",
+    color = "High Renewable",
+    title = "Average Price Over Time by Renewable Share"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+
+
+
+```{r did month}
+colnames(df_version1)
+df_version1 <- df_version1 %>%
+  mutate(month_post = interaction(month_seq_f, post), high_month = interaction(high_renewable, month_seq_f))
+df_version1 %>% filter(Date==treatment_date) %>% pull(month_seq) # 9
+
+
+# 1. Run the regression at the weekly level
+model_fe <- feols(
+  variable_rate_1 ~ 
+    # This single term correctly specifies all interactions
+    high_renewable * i(month_seq_f, ref=8) +
+    # All control variables
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline +  
+    charity +
+    gift_card +
+    giftcard_amount + 
+    homedepot +
+    opt_in +
+    rebate +
+    shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + 
+    enroll_online + new_customer_only +
+    i(season, ref = "summer")
+  # Fixed-effects
+  | month_seq_f
+  ,
+  
+  data = df_version1,
+  vcov = "hetero"  # White/HC robust SEs
+)
+summary(model_fe)
+round_up_3(summary(model_fe)$coeftable)
+
+
+# Extract coefficient table
+coef_table <- summary(model_fe)$coeftable %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("term")
+
+# Filter interaction terms with month_seq_f
+plot_data <- coef_table %>%
+  filter(grepl("high_renewable:month_seq_f::", term)) %>%
+  mutate(
+    month_seq_f = as.numeric(gsub("high_renewable:month_seq_f::", "", term)),
+    conf_low = Estimate - 1.96 * `Std. Error`,
+    conf_high = Estimate + 1.96 * `Std. Error`
+  )
+
+# Create the plot
+ggplot(plot_data, aes(x = month_seq_f, y = Estimate)) +
+  geom_hline(yintercept = 0, color = "gray40", linetype = "dashed") +
+  geom_vline(xintercept = 9, color = "red", linetype = "dashed", linewidth = 1) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_point(color = "steelblue", size = 2) +
+  geom_ribbon(aes(ymin = conf_low, ymax = conf_high), alpha = 0.2, fill = "steelblue") +
+  labs(
+    x = "Month (relative to baseline = 8)",
+    y = "Effect of 100% Renewable (%)",
+    title = "Dynamic Effect of 100% Renewable on Price (wo supplier FE)"
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+```{r DiD}
+# ATT
+model_att <- feols(
+  variable_rate_1 ~ high_renewable * post + 
+    # All control variables
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline +  
+    charity +
+    gift_card +
+    giftcard_amount + 
+    homedepot +
+    opt_in +
+    rebate +
+    shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + 
+    enroll_online + new_customer_only +
+    i(season, ref = "summer")
+  | month_seq_f , 
+  vcov = "hetero",
+  data = df_version1
+)
+round_up_3(model_att$coeftable)
+
+```
+
+```{r sunab}
+df_version1 %<>% mutate(first_treat=ifelse(high_renewable==1, 37, Inf), rel_time = ifelse(high_renewable==1, week, -Inf))
+df_version1 %<>% mutate(first_treat_m=ifelse(high_renewable==1, 9, Inf), rel_time_m    = month_seq )
+
+model_sa <- feols(variable_rate_1 ~ fixest:::sunab(first_treat, week) + 
+                    demean_contract_term_1 + contract_2 +
+                    i(TDU_service_territory, ref = "Eversource") + 
+                    early_termination_fee +
+                    airline +
+                    charity +
+                    gift_card +  giftcard_amount +
+                    homedepot +  opt_in +
+                    rebate +
+                    shop_dine + 
+                    load_factor +
+                    enroll_online +
+                    new_customer_only +
+                    i(eligibility_restriction, ref = "No") +
+                    i(season, ref = "summer")
+                  | week_f
+                  # + supplier
+                    ,
+    data = df_version1,
+    vcov = "hetero" 
+)
+round_up_3(summary(model_sa)$coeftable)
+iplot(
+  model_sa,                         # your feols model with sunab()
+  main = "Dynamic Effect of 100% Renewable on Price",   # plot title
+  xlab = "Months Relative to Adoption",                # x-axis title
+  ylab = "Estimated Effect on Price (cents/kWh)"       # y-axis title
+)
+
+model_sa <- feols(variable_rate_1 ~ fixest:::sunab(first_treat_m, month_seq) + 
+                    demean_contract_term_1 + contract_2 +
+                    i(TDU_service_territory, ref = "Eversource") + 
+                    early_termination_fee +
+                    airline +
+                    charity +
+                    gift_card +  giftcard_amount +
+                    homedepot +  opt_in +
+                    rebate +
+                    shop_dine + 
+                    load_factor +
+                    enroll_online +
+                    new_customer_only +
+                    i(eligibility_restriction, ref = "No") +
+                    i(season, ref = "summer")
+                  |
+                    month_seq_f
+                  # + supplier 
+                    ,
+    data = df_version1,
+        vcov = "hetero" 
+)
+round_up_3(summary(model_sa)$coeftable)
+iplot(
+  model_sa,                         # your feols model with sunab()
+  main = "Dynamic Effect of 100% Renewable on Price",   # plot title
+  xlab = "Months Relative to Adoption",                # x-axis title
+  ylab = "Estimated Effect on Price (cents/kWh)"       # y-axis title
+)
+
+```
+
+```{r cs}
+# month setting
+df_ca <- df_version1 %>%
+  mutate(
+    # cohort time: first treatment month for treated; Inf for nevers
+    G = ifelse(high_renewable == 1, 9, 0),
+
+    # time index for *all* observations (critical for did)
+    T = month_seq,
+
+    # convert to factors with desired baselines
+    TDU_service_territory = relevel(factor(TDU_service_territory), ref = "Eversource"),
+    eligibility_restriction = relevel(factor(eligibility_restriction), ref = "No"),
+    season = relevel(factor(season), ref = "Summer")
+  )
+
+# week setting
+df_ca <- df_version1 %>%
+  mutate(
+    # cohort time: first treatment week for treated; Inf for nevers
+    G = ifelse(high_renewable == 1, 37, 0),
+
+    # time index for *all* observations (critical for did)
+    T = week,
+
+    # convert to factors with desired baselines
+    TDU_service_territory = relevel(factor(TDU_service_territory), ref = "Eversource"),
+    eligibility_restriction = relevel(factor(eligibility_restriction), ref = "No"),
+    season = relevel(factor(season), ref = "Summer")
+  )
+
+
+
+att <- att_gt(
+  yname   = "variable_rate_1",
+  tname   = "T",          # month_seq
+  idname  = "numeric_id",    # <-- REPLACE with your unit id column
+  gname   = "G",          # first treatment time (9) or Inf for nevers
+  xformla = ~ 1,
+  control_group = "nevertreated",
+  panel  = TRUE,
+  allow_unbalanced_panel = TRUE,
+  est_method = "reg",
+  # est_method = "dr",
+  # est_method = "ipw",
+  # standard errors: pick one; these don’t change point estimates
+  clustervars = c("numeric_id"),  # or c("supplier") or c("unit_id")
+  data = df_ca
+)
+summary(att)
+
+p_es <- ggdid(att) +
+  labs(
+    title = "Event-Study: Effect of Treatment over Relative Time",
+    x = "Weeks relative to treatment (0 = first treated week)",
+    y = "ATT(t − G)"
+  ) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "red") +
+  theme_minimal(base_size = 13)
+
+print(p_es)
+
+
+# 1) Residualize outcome on controls only
+model_resid <- feols(
+  variable_rate_1 ~ 
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline + charity + gift_card + giftcard_amount +
+    homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only +
+    i(season, ref = "summer"),
+  data = df_ca
+)
+
+# Align residuals to the same rows
+df_ca$resid <- resid(model_resid)
+
+# 2) att_gt on residuals (no extra covariates now)
+att <- att_gt(
+  yname   = "resid",
+  tname   = "T",              # integer time index: 1,2,3,...
+  idname  = "numeric_id",
+  gname   = "G",              # first treated period; 0 for never-treated
+  xformla = ~ 1,
+  control_group = "nevertreated",
+  panel  = TRUE,
+  allow_unbalanced_panel = TRUE,
+  est_method = "reg",
+  clustervars = c("numeric_id"),
+  data = df_ca
+)
+
+summary(att)
+
+p_es <- ggdid(att) +
+  labs(
+    title = "Event-Study: Effect of Treatment over Relative Time",
+    x = "Weeks relative to treatment (0 = first treated week)",
+    y = "ATT(t − G)"
+  ) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "red") +
+  theme_minimal(base_size = 13)
+
+print(p_es)
+```
+
+```{r RD}
+# ==== 0) Inputs (rename to your columns) ====
+df <- df_version1
+df <- df %>%
+  mutate(time_from_cutoff = as.numeric(Date - as.Date("2021-09-14")))
+
+y_var   <- "variable_rate_1"     # price outcome
+run_var <- "time_from_cutoff"    # numeric running variable (0 at policy date)
+hr_var  <- "high_renewable"      # 0/1 indicator
+c       <- 0                     # cutoff
+
+# Optionally list controls (can be empty if you don't want any)
+control_vars <- c(
+  "contract_2","early_termination_fee","airline","charity","gift_card",
+  "giftcard_amount","homedepot","opt_in","rebate","shop_dine",
+  "load_factor","enroll_online","new_customer_only",
+  # examples of factor-valued controls:
+  "i(TDU_service_territory, ref = 'Eversource')",
+  "i(eligibility_restriction, ref = 'No')",
+  "i(season, ref = 'summer')"
+)
+
+# ==== 1) Construct post & center running variable ====
+df <- df %>%
+  mutate(
+    post = as.integer(.data[[run_var]] >= c),
+    ttilde = .data[[run_var]] - c
+  )
+
+# ==== 2) Choose bandwidth with rdrobust and build triangular weights ====
+# (We use the smaller of left/right optimal bandwidths for symmetry.)
+bw <- rdrobust::rdrobust(y = df[[y_var]], x = df[[run_var]], c = c)
+h  <- min(bw$bws[1, "h_l"], bw$bws[1, "h_r"])
+
+df_local <- df %>%
+  mutate(dist = abs(ttilde)) %>%
+  filter(dist <= h) %>%
+  mutate(weight_tri = pmax(0, 1 - dist / h))  # triangular kernel
+
+# ==== 3) Formula: price ~ controls + HR + time + post + all interactions ====
+# Coefficient of interest: high_renewable:post
+rhs_base <- c(
+  control_vars,
+  hr_var,             # high_renewable
+  "ttilde",           # time (centered)
+  "post",             # post indicator
+  "ttilde:post",      # time*post
+  paste0(hr_var,":post"),
+  paste0(hr_var,":ttilde"),
+  paste0(hr_var,":ttilde:post")
+)
+
+# Collapse to a single formula string
+rhs <- paste(rhs_base, collapse = " + ")
+fml <- as.formula(paste(y_var, "~", rhs))
+
+# ==== 4) Weighted local OLS with robust SEs ====
+mod_rd <- feols(
+  fml,
+  data  = df_local,
+  vcov  = "hetero",         # White-robust; swap for cluster = ~supplier if desired
+  weights = ~ weight_tri
+)
+
+summary(mod_rd)
+
+# ==== 5) Pull the coefficient of interest & CI ====
+coef_name <- paste0(hr_var, ":post")
+est <- coef(mod_rd)[coef_name]
+ci  <- confint(mod_rd, parm = coef_name)
+
+cat("\n--- Sharp RD (local, triangular) ---\n")
+cat("Bandwidth h:", round(h, 3), "\n")
+cat("Coef (high_renewable:post):", round(est, 4), "\n")
+cat("95% CI:", paste(round(ci, 4), collapse = " , "), "\n")
+
+# 0) Prep (drop NAs that could break rdrobust)
+df <- df_version1 %>%
+  mutate(time_from_cutoff = as.numeric(Date - as.Date("2021-09-14"))) %>%
+  filter(!is.na(variable_rate_1), !is.na(time_from_cutoff), !is.na(high_renewable))
+
+y_var   <- "variable_rate_1"
+run_var <- "time_from_cutoff"
+hr_var  <- "high_renewable"
+c       <- 0
+
+# 1) post & centered time
+df <- df %>%
+  mutate(
+    post   = as.integer(.data[[run_var]] >= c),
+    ttilde = .data[[run_var]] - c
+  )
+
+# 2) Bandwidth selection (robust to rdrobust version)
+bw <- rdrobust(y = df[[y_var]], x = df[[run_var]], c = c)
+
+# helper to pull h_l, h_r regardless of version
+get_lr_bw <- function(bw) {
+  if ("bws" %in% names(bw) && all(c("h_l","h_r") %in% colnames(bw$bws))) {
+    h_l <- as.numeric(bw$bws[1, "h_l"])
+    h_r <- as.numeric(bw$bws[1, "h_r"])
+  } else if ("h" %in% names(bw) && length(bw$h) >= 2) {
+    h_l <- as.numeric(bw$h[1])
+    h_r <- as.numeric(bw$h[2])
+  } else {
+    # last resort field names
+    h_l <- suppressWarnings(as.numeric(bw$h_l))
+    h_r <- suppressWarnings(as.numeric(bw$h_r))
+  }
+  c(h_l = h_l, h_r = h_r)
+}
+
+hvec <- get_lr_bw(bw)
+h <- min(hvec, na.rm = TRUE)
+
+cat("Selected bandwidths (h_l, h_r):", paste(round(hvec, 3), collapse = ", "), 
+    "\nUsing symmetric h =", round(h, 3), "\n")
+
+# 3) Triangular weights within |X-c| <= h
+df_local <- df %>%
+  mutate(dist = abs(ttilde)) %>%
+  filter(dist <= h) %>%
+  mutate(weight_tri = pmax(0, 1 - dist / h))
+
+# 4) Model formula
+control_vars <- c(
+  "contract_2","early_termination_fee","airline","charity","gift_card",
+  "giftcard_amount","homedepot","opt_in","rebate","shop_dine",
+  "load_factor","enroll_online","new_customer_only",
+  "i(TDU_service_territory, ref = 'Eversource')",
+  "i(eligibility_restriction, ref = 'No')",
+  "i(season, ref = 'summer')"
+)
+
+rhs <- paste(c(
+  control_vars,
+  hr_var,           # high_renewable
+  "ttilde",         # time (centered)
+  "post",
+  "ttilde:post",
+  paste0(hr_var,":post"),          # <- coefficient of interest
+  paste0(hr_var,":ttilde"),
+  paste0(hr_var,":ttilde:post")
+), collapse = " + ")
+
+fml <- as.formula(paste(y_var, "~", rhs))
+
+# 5) Local weighted OLS (sharp RD), robust SEs
+mod_rd <- feols(
+  fml,
+  data    = df_local,
+  weights = ~ weight_tri,
+  vcov    = "hetero"      # use vcov = ~ supplier if clustering is needed
+)
+
+summary(mod_rd)
+mod_rd$coeftable["high_renewable:post", ]
+
+# 6) Pull coef of interest and CI
+coef_name <- paste0(hr_var, ":post")
+est <- coef(mod_rd)[coef_name]
+ci  <- confint(mod_rd, parm = coef_name)
+
+cat("\nCoef (", coef_name, "): ", round(est, 4),
+    "\n95% CI: ", paste(round(ci, 4), collapse = " , "), "\n", sep = "")
+
+```
+

@@ -7,42 +7,108 @@ output: html_document
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
-# df_version1 <- readRDS("df_trimmed.rds")
-df_version1 <- readRDS("df_version1.rds")
+
+df_version1 <- readRDS("df_version1_w_recprice.rds")
 pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis, skimr, did, DIDmultiplegt, rdrobust, rddtools)
 
 options(max.print = 100000)  # set to 100k
-
+options(scipen = 999)
 round_up_3 <- function(x) {
   ceiling(x * 1000) / 1000
 }
 treatment_date <- as.Date("2021-09-14")
 ```
 
+```{r RD Version 1}
+# regress price on all control characteristics (can partial out), high renewable, time, post, time*post + (high renewable)*post+ (high renewable)*time + (high renewable)*time*post (coef of interest is (high renewable)*post) 
+# high_renewable == 1 if percent_renewable==100
+df_version1 %>% count(week)
+df_version1 %>% count(post)
+df_version1 %>% count(high_renewable)
+df_version1 %>% count(month_seq)
+summary(df_version1$variable_rate_1)
+df_version1 %>% count(early_termination_fee)
+# post == 1 once day/week/month reaches the policy implementation date 2021/09/14
+df_version1 %<>% mutate(post = ifelse(Date>=treatment_date, 1, 0), post_w = ifelse(week>=37, 1,0), post_m = ifelse(month_seq>=9, 1,0), month_c = month_seq - 9, week_c = week - 37, giftcard_amount_c = giftcard_amount - mean(giftcard_amount))
+df_rdid <- df_version1 %>% filter(week>=26, week<=48)
+df_rdid_m <- df_version1 %>% filter(month_seq >=6, month_seq <=12)
+
+model_week <- feols(
+  variable_rate_1 ~ 
+    high_renewable +
+    monthly_rec_price +
+    lag_rec_price +
+    post_w +
+    high_renewable*post_w +
+    week_c + week_c:post_w + high_renewable:week_c + high_renewable:week_c:post_w 
+    + i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline + charity + gift_card + giftcard_amount_c +
+    homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only +
+    i(season, ref = "summer")
+    # | supplier
+    ,
+  data = df_rdid,
+  vcov = "hetero"
+)
+round_up_3(summary(model_week)$coeftable)
+summary(model_week)
+
+model_month <- feols(
+  variable_rate_1 ~ 
+    high_renewable +
+    monthly_rec_price +
+    lag_rec_price +
+    post_m +
+    high_renewable*post_m +
+    month_c + month_c:post_m + high_renewable:month_c + high_renewable:month_c:post_m
+    + i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline + charity + gift_card + giftcard_amount_c +
+    homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only +
+    i(season, ref = "summer")
+    # | supplier
+    ,
+  data = df_rdid_m,
+  vcov = "hetero"
+)
+round_up_3(summary(model_month)$coeftable)
+summary(model_month)
+
+
+
+```
+
 Remove the last few periods where there are very few high renewable plans as a robustness check.
 ```{r remove the last month}
-# df_version1 %>% filter(high_renewable==1) %>% count(week)
-# df_version1 %>% filter(high_renewable==1) %>% count(month_seq)
-df_version1 %>%
-  group_by(week) %>%
-  summarise(num_high_renewable = sum(high_renewable == 1, na.rm = TRUE)) %>%
-  ggplot(aes(x = week, y = num_high_renewable)) +
-  geom_line(size = 1, color = "steelblue") +
-  geom_point(color = "steelblue") +
-  labs(
-    x = "Week",
-    y = "Number of High Renewable Plans",
-    title = "Number of High-Renewable Plans Over Time"
-  ) +
-  theme_minimal(base_size = 14)
-# remove weeks with less than 50 high renewable plans.
-# Cut Week week 1,2, and 70+.
-
-df_version2_w <- df_version1 %>% filter(week>2, week<70) 
-# df_version2_w %>% filter(high_renewable==1) %>% count(week)
-# df_version2_w %>% filter(high_renewable==1) %>% count(month_seq)
-# month 1 and 17 have very few observations. Cut them.
-df_version2_m <- df_version1 %>% filter(month_seq>1, month_seq<17)
+# # df_version1 %>% filter(high_renewable==1) %>% count(week)
+# # df_version1 %>% filter(high_renewable==1) %>% count(month_seq)
+# df_version1 %>%
+#   group_by(week) %>%
+#   summarise(num_high_renewable = sum(high_renewable == 1, na.rm = TRUE)) %>%
+#   ggplot(aes(x = week, y = num_high_renewable)) +
+#   geom_line(size = 1, color = "steelblue") +
+#   geom_point(color = "steelblue") +
+#   labs(
+#     x = "Week",
+#     y = "Number of High Renewable Plans",
+#     title = "Number of High-Renewable Plans Over Time"
+#   ) +
+#   theme_minimal(base_size = 14)
+# # remove weeks with less than 50 high renewable plans.
+# # Cut Week week 1,2, and 70+.
+# 
+# df_version2_w <- df_version1 %>% filter(week>2, week<70) 
+# # df_version2_w %>% filter(high_renewable==1) %>% count(week)
+# # df_version2_w %>% filter(high_renewable==1) %>% count(month_seq)
+# # month 1 and 17 have very few observations. Cut them.
+# df_version2_m <- df_version1 %>% filter(month_seq>1, month_seq<17)
 ```
 
 
@@ -57,6 +123,8 @@ BELOW IS THE TWO STAGE ESTIMATION AT THE MONTH LEVEL.
 m_multi <- feols(
   variable_rate_1 ~
     high_renewable +
+    monthly_rec_price +
+    lag_rec_price +
     i(TDU_service_territory, ref = "Eversource") +
     demean_contract_term_1 + contract_2 +
     early_termination_fee +
@@ -68,12 +136,30 @@ m_multi <- feols(
     enroll_online + new_customer_only 
   | supplier ,                     # uncomment for supplier FE
   data  = df_version1,
-  vcov  = "hetero",
+  # vcov  = "hetero",
+  # cluster = ~ supplier,
+  # cluster = ~ new_id,
   split = ~ month_seq
 )
 
 # 2) Build a clean month index, then pair it with the model list
 mods <- as.list(m_multi)
+# 2. Extract and format the results
+results_by_month <- purrr::map_dfr(mods, ~ broom::tidy(.x), .id = "Month") %>%
+  
+  # 2. Filter to the target coefficient
+  filter(term == "high_renewable") %>%
+  
+  # 3. Select and rename the final columns
+  select(
+    Month, # Keep the month index created by map_dfr
+    Estimate = estimate,
+    StdError = std.error,
+    Pvalue = p.value 
+  )
+
+print(results_by_month, n=99)
+
           # for (i in seq_along(mods)) {
           #   cat("\nMonth:", names(mods)[i], "\n")
           #   print(mods[[i]]$collin.var)
@@ -135,7 +221,7 @@ ggplot(coef_df, aes(x = month_seq, y = estimate)) +
 ```{r RD on estimates 1}
 # y = outcome, x = running variable, cutoff at 0
 out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "triangular", c = 9)
-out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "uniform", c = 9)
+# out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "uniform", c = 9)
 summary(out)
 
 # plot
@@ -163,6 +249,8 @@ rdplot(coef_df$estimate,
 m_multi <- feols(
   variable_rate_1 ~
     high_renewable +
+    monthly_rec_price +
+    lag_rec_price +
     i(TDU_service_territory, ref = "Eversource") +
     demean_contract_term_1 + contract_2 +
     early_termination_fee +
@@ -174,12 +262,29 @@ m_multi <- feols(
     enroll_online + new_customer_only, 
   # | supplier,                     # uncomment for supplier FE
   data  = df_version1,
-  vcov  = "hetero",
+  # vcov  = "hetero",
+  cluster = ~ new_id,
+  # cluster = ~supplier,
   split = ~ month_seq
 )
 
 # 2) Build a clean month index, then pair it with the model list
 mods <- as.list(m_multi)
+# 2. Extract and format the results
+results_by_month <- purrr::map_dfr(mods, ~ broom::tidy(.x), .id = "Month") %>%
+  
+  # 2. Filter to the target coefficient
+  filter(term == "high_renewable") %>%
+  
+  # 3. Select and rename the final columns
+  select(
+    Month, # Keep the month index created by map_dfr
+    Estimate = estimate,
+    StdError = std.error,
+    Pvalue = p.value 
+  )
+
+print(results_by_month, n=99)
           # for (i in seq_along(mods)) {
           #   cat("\nMonth:", names(mods)[i], "\n")
           #   print(mods[[i]]$collin.var)
@@ -266,82 +371,84 @@ rdplot(coef_df$estimate,
 
 
 ```{r monthly w supplier fe (reduced data)}
-# 1) Estimate one model per month
-m_multi <- feols(
-  variable_rate_1 ~
-    high_renewable +
-    i(TDU_service_territory, ref = "Eversource") +
-    demean_contract_term_1 + contract_2 +
-    early_termination_fee +
-    airline + charity + gift_card + giftcard_amount +
-    homedepot + opt_in + rebate + shop_dine +
-    i(eligibility_restriction, ref = "No") +
-    load_factor + enroll_online + new_customer_only 
-  | supplier,                     # uncomment for supplier FE
-  data  = df_version2_m,
-  vcov  = "hetero",
-  split = ~ month_seq
-)
-
-# 2) Build a clean month index, then pair it with the model list
-mods <- as.list(m_multi)
-month_levels <- sort(unique(df_version2_m$month_seq[!is.na(df_version2_m$month_seq)]))
-
-coef_df <- map2_dfr(
-  month_levels, mods,
-  ~ {
-    fit <- .y
-    ct  <- summary(fit)$coeftable
-
-    # Skip month if the coefficient isn't present (e.g., dropped for no variation)
-    if (!"high_renewable" %in% rownames(ct)) return(NULL)
-
-    ci <- suppressMessages(confint(fit, "high_renewable"))
-    tibble(
-      month_seq = .x,
-      estimate  = unname(ct["high_renewable", "Estimate"]),
-      p_value   = unname(ct["high_renewable", "Pr(>|t|)"]),
-      ci_lower  = as.numeric(ci[1]),
-      ci_upper  = as.numeric(ci[2]),
-      n_obs     = nobs(fit)
-    )
-  }
-) %>% arrange(month_seq)
-
-# 3) Plot
-ggplot(coef_df, aes(x = month_seq, y = estimate)) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  geom_vline(xintercept = 9, color = "red", linetype = "dashed", linewidth = 1) +
-  geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2) +
-  geom_line(linewidth = 1) +
-  geom_point(size = 1.5) +
-  labs(
-    x = "Month (month_seq)",
-    y = "Hedonic coefficient on high_renewable",
-    title = "Hedonic premium for 100% renewable (w Supplier FE)",
-    subtitle = "Point estimates with 95% CIs (White/HC SEs)"
-  ) +
-  theme_minimal(base_size = 13)
-
-# y = outcome, x = running variable, cutoff at 0
-out <- rdrobust(coef_df$estimate, coef_df$month_seq, c = 9)
-summary(out)
+# # 1) Estimate one model per month
+# m_multi <- feols(
+#   variable_rate_1 ~
+#     high_renewable +
+#     monthly_rec_price +
+#     lag_rec_price +
+#     i(TDU_service_territory, ref = "Eversource") +
+#     demean_contract_term_1 + contract_2 +
+#     early_termination_fee +
+#     airline + charity + gift_card + giftcard_amount +
+#     homedepot + opt_in + rebate + shop_dine +
+#     i(eligibility_restriction, ref = "No") +
+#     load_factor + enroll_online + new_customer_only
+#   | supplier,                     # uncomment for supplier FE
+#   data  = df_version2_m,
+#   vcov  = "hetero",
+#   split = ~ month_seq
+# )
+# 
+# # 2) Build a clean month index, then pair it with the model list
+# mods <- as.list(m_multi)
+# month_levels <- sort(unique(df_version2_m$month_seq[!is.na(df_version2_m$month_seq)]))
+# 
+# coef_df <- map2_dfr(
+#   month_levels, mods,
+#   ~ {
+#     fit <- .y
+#     ct  <- summary(fit)$coeftable
+# 
+#     # Skip month if the coefficient isn't present (e.g., dropped for no variation)
+#     if (!"high_renewable" %in% rownames(ct)) return(NULL)
+# 
+#     ci <- suppressMessages(confint(fit, "high_renewable"))
+#     tibble(
+#       month_seq = .x,
+#       estimate  = unname(ct["high_renewable", "Estimate"]),
+#       p_value   = unname(ct["high_renewable", "Pr(>|t|)"]),
+#       ci_lower  = as.numeric(ci[1]),
+#       ci_upper  = as.numeric(ci[2]),
+#       n_obs     = nobs(fit)
+#     )
+#   }
+# ) %>% arrange(month_seq)
+# 
+# # 3) Plot
+# ggplot(coef_df, aes(x = month_seq, y = estimate)) +
+#   geom_hline(yintercept = 0, linetype = "dashed") +
+#   geom_vline(xintercept = 9, color = "red", linetype = "dashed", linewidth = 1) +
+#   geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2) +
+#   geom_line(linewidth = 1) +
+#   geom_point(size = 1.5) +
+#   labs(
+#     x = "Month (month_seq)",
+#     y = "Hedonic coefficient on high_renewable",
+#     title = "Hedonic premium for 100% renewable (w Supplier FE)",
+#     subtitle = "Point estimates with 95% CIs (White/HC SEs)"
+#   ) +
+#   theme_minimal(base_size = 13)
+# 
+# # y = outcome, x = running variable, cutoff at 0
+# out <- rdrobust(coef_df$estimate, coef_df$month_seq, c = 9)
+# summary(out)
 
 # plot
-# rdplot(coef_df$estimate, 
-#        coef_df$month_seq, 
+# rdplot(coef_df$estimate,
+#        coef_df$month_seq,
 #        kernel = "triangular",
 #        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (triangular)",
 #        c = 9)
 # "Not enough observations to perform bin calculations"
-# rdplot(coef_df$estimate, 
-#        coef_df$month_seq, 
+# rdplot(coef_df$estimate,
+#        coef_df$month_seq,
 #        kernel = "epanechnikov",
 #        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (epanechnikov)",
 #        c = 9)
 # "Not enough observations to perform bin calculations"
-# rdplot(coef_df$estimate, 
-#        coef_df$month_seq, 
+# rdplot(coef_df$estimate,
+#        coef_df$month_seq,
 #        kernel = "uniform",
 #        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (uniform)",
 #        c = 9)
@@ -349,66 +456,66 @@ summary(out)
 ```
 
 ```{r monthly wo supplier fe (reduced data)}
-# 1) Estimate one model per month
-m_multi <- feols(
-  variable_rate_1 ~
-    high_renewable +
-    i(TDU_service_territory, ref = "Eversource") +
-    demean_contract_term_1 + contract_2 +
-    early_termination_fee +
-    airline + charity + gift_card + giftcard_amount +
-    homedepot + opt_in + rebate + shop_dine +
-    i(eligibility_restriction, ref = "No") +
-    load_factor + enroll_online + new_customer_only, 
-  # | supplier,                     # uncomment for supplier FE
-  data  = df_version2_m,
-  vcov  = "hetero",
-  split = ~ month_seq
-)
-
-# 2) Build a clean month index, then pair it with the model list
-mods <- as.list(m_multi)
-month_levels <- sort(unique(df_version2_m$month_seq[!is.na(df_version2_m$month_seq)]))
-
-coef_df <- map2_dfr(
-  month_levels, mods,
-  ~ {
-    fit <- .y
-    ct  <- summary(fit)$coeftable
-
-    # Skip month if the coefficient isn't present (e.g., dropped for no variation)
-    if (!"high_renewable" %in% rownames(ct)) return(NULL)
-
-    ci <- suppressMessages(confint(fit, "high_renewable"))
-    tibble(
-      month_seq = .x,
-      estimate  = unname(ct["high_renewable", "Estimate"]),
-      p_value   = unname(ct["high_renewable", "Pr(>|t|)"]),
-      ci_lower  = as.numeric(ci[1]),
-      ci_upper  = as.numeric(ci[2]),
-      n_obs     = nobs(fit)
-    )
-  }
-) %>% arrange(month_seq)
-
-# 3) Plot
-ggplot(coef_df, aes(x = month_seq, y = estimate)) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  geom_vline(xintercept = 9, color = "red", linetype = "dashed", linewidth = 1) +
-  geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2) +
-  geom_line(linewidth = 1) +
-  geom_point(size = 1.5) +
-  labs(
-    x = "Month (month_seq)",
-    y = "Hedonic coefficient on high_renewable",
-    title = "Hedonic premium for 100% renewable (wo Supplier FE)",
-    subtitle = "Point estimates with 95% CIs (White/HC SEs)"
-  ) +
-  theme_minimal(base_size = 13)
-
-# y = outcome, x = running variable, cutoff at 0
-out <- rdrobust(coef_df$estimate, coef_df$month_seq, c = 9)
-summary(out)
+# # 1) Estimate one model per month
+# m_multi <- feols(
+#   variable_rate_1 ~
+#     high_renewable +
+#     i(TDU_service_territory, ref = "Eversource") +
+#     demean_contract_term_1 + contract_2 +
+#     early_termination_fee +
+#     airline + charity + gift_card + giftcard_amount +
+#     homedepot + opt_in + rebate + shop_dine +
+#     i(eligibility_restriction, ref = "No") +
+#     load_factor + enroll_online + new_customer_only,
+#   # | supplier,                     # uncomment for supplier FE
+#   data  = df_version2_m,
+#   vcov  = "hetero",
+#   split = ~ month_seq
+# )
+# 
+# # 2) Build a clean month index, then pair it with the model list
+# mods <- as.list(m_multi)
+# month_levels <- sort(unique(df_version2_m$month_seq[!is.na(df_version2_m$month_seq)]))
+# 
+# coef_df <- map2_dfr(
+#   month_levels, mods,
+#   ~ {
+#     fit <- .y
+#     ct  <- summary(fit)$coeftable
+# 
+#     # Skip month if the coefficient isn't present (e.g., dropped for no variation)
+#     if (!"high_renewable" %in% rownames(ct)) return(NULL)
+# 
+#     ci <- suppressMessages(confint(fit, "high_renewable"))
+#     tibble(
+#       month_seq = .x,
+#       estimate  = unname(ct["high_renewable", "Estimate"]),
+#       p_value   = unname(ct["high_renewable", "Pr(>|t|)"]),
+#       ci_lower  = as.numeric(ci[1]),
+#       ci_upper  = as.numeric(ci[2]),
+#       n_obs     = nobs(fit)
+#     )
+#   }
+# ) %>% arrange(month_seq)
+# 
+# # 3) Plot
+# ggplot(coef_df, aes(x = month_seq, y = estimate)) +
+#   geom_hline(yintercept = 0, linetype = "dashed") +
+#   geom_vline(xintercept = 9, color = "red", linetype = "dashed", linewidth = 1) +
+#   geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2) +
+#   geom_line(linewidth = 1) +
+#   geom_point(size = 1.5) +
+#   labs(
+#     x = "Month (month_seq)",
+#     y = "Hedonic coefficient on high_renewable",
+#     title = "Hedonic premium for 100% renewable (wo Supplier FE)",
+#     subtitle = "Point estimates with 95% CIs (White/HC SEs)"
+#   ) +
+#   theme_minimal(base_size = 13)
+# 
+# # y = outcome, x = running variable, cutoff at 0
+# out <- rdrobust(coef_df$estimate, coef_df$month_seq, c = 9)
+# summary(out)
 
 # plot
 # rdplot(coef_df$estimate, 
@@ -437,6 +544,8 @@ summary(out)
 m_multi <- feols(
   variable_rate_1 ~
     high_renewable +
+    monthly_rec_price +
+    lag_rec_price +
     i(TDU_service_territory, ref = "Eversource") +
     demean_contract_term_1 + contract_2 +
     early_termination_fee +
@@ -523,16 +632,20 @@ BELOW IS THE TWO STAGE ESTIMATION AT THE WEEK LEVEL.
 m_multi <- feols(
   variable_rate_1 ~
     high_renewable +
+    monthly_rec_price +
+    lag_rec_price +
     i(TDU_service_territory, ref = "Eversource") +
     demean_contract_term_1 + contract_2 +
     early_termination_fee +
     airline + charity + gift_card + giftcard_amount +
     homedepot + opt_in + rebate + shop_dine +
     i(eligibility_restriction, ref = "No") +
-    load_factor + enroll_online + new_customer_only 
+    load_factor + enroll_online + new_customer_only
   | supplier,                     # uncomment for supplier FE
   data  = df_version1,
-  vcov  = "hetero",
+  # vcov  = "hetero",
+  # cluster = ~ new_id,
+  cluster = ~ supplier,
   split = ~ week
 )
 
@@ -584,20 +697,20 @@ out <- rdrobust(coef_df$estimate, coef_df$week, c = 37)
 summary(out)
 
 # Plot
-rdplot(coef_df$estimate, 
-       coef_df$week, 
+rdplot(coef_df$estimate,
+       coef_df$week,
        kernel = "triangular",
        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (triangular)",
        c = 37)
 
-rdplot(coef_df$estimate, 
-       coef_df$week, 
+rdplot(coef_df$estimate,
+       coef_df$week,
        kernel = "epanechnikov",
        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (epanechnikov)",
        c = 37)
 
-rdplot(coef_df$estimate, 
-       coef_df$week, 
+rdplot(coef_df$estimate,
+       coef_df$week,
        kernel = "uniform",
        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (uniform)",
        c = 37)
@@ -619,7 +732,9 @@ m_multi <- feols(
     load_factor + enroll_online + new_customer_only ,
   # | supplier,                     # uncomment for supplier FE
   data  = df_version1,
-  vcov  = "hetero",
+  # vcov  = "hetero",
+  # cluster = ~ new_id,
+  cluster = ~ supplier,
   split = ~ week
 )
 
@@ -692,168 +807,168 @@ rdplot(coef_df$estimate,
 ```
 
 ```{r weekly w supplier fe (reduced data)}
-# 1) Estimate one model per month
-m_multi <- feols(
-  variable_rate_1 ~
-    high_renewable +
-    i(TDU_service_territory, ref = "Eversource") +
-    demean_contract_term_1 + contract_2 +
-    early_termination_fee +
-    airline + charity + gift_card + giftcard_amount +
-    homedepot + opt_in + rebate + shop_dine +
-    i(eligibility_restriction, ref = "No") +
-    load_factor + enroll_online + new_customer_only 
-  | supplier,                     # uncomment for supplier FE
-  data  = df_version2_w,
-  vcov  = "hetero",
-  split = ~ week
-)
-
-# 2) Build a clean month index, then pair it with the model list
-mods <- as.list(m_multi)
-month_levels <- sort(unique(df_version2_w$week[!is.na(df_version2_w$week)]))
-
-coef_df <- map2_dfr(
-  month_levels, mods,
-  ~ {
-    fit <- .y
-    ct  <- summary(fit)$coeftable
-
-    # Skip month if the coefficient isn't present (e.g., dropped for no variation)
-    if (!"high_renewable" %in% rownames(ct)) return(NULL)
-
-    ci <- suppressMessages(confint(fit, "high_renewable"))
-    tibble(
-      week = .x,
-      estimate  = unname(ct["high_renewable", "Estimate"]),
-      p_value   = unname(ct["high_renewable", "Pr(>|t|)"]),
-      ci_lower  = as.numeric(ci[1]),
-      ci_upper  = as.numeric(ci[2]),
-      n_obs     = nobs(fit)
-    )
-  }
-) %>% arrange(week)
-
-# 3) Plot
-ggplot(coef_df, aes(x = week, y = estimate)) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
-  geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2) +
-  geom_line(linewidth = 1) +
-  geom_point(size = 1.5) +
-  labs(
-    x = "Week",
-    y = "Hedonic coefficient on high_renewable",
-    title = "Hedonic premium for 100% renewable (w Supplier FE)",
-    subtitle = "Point estimates with 95% CIs (White/HC SEs)"
-  ) +
-  theme_minimal(base_size = 13)
-
-# y = outcome, x = running variable, cutoff at 0
-out <- rdrobust(coef_df$estimate, coef_df$week, c = 37)
-summary(out)
-
-# Plot
-rdplot(coef_df$estimate, 
-       coef_df$week, 
-       kernel = "triangular",
-       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (triangular)",
-       c = 37)
-
-rdplot(coef_df$estimate, 
-       coef_df$week, 
-       kernel = "epanechnikov",
-       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (epanechnikov)",
-       c = 37)
-
-rdplot(coef_df$estimate, 
-       coef_df$week, 
-       kernel = "uniform",
-       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (uniform)",
-       c = 37)
+# # 1) Estimate one model per month
+# m_multi <- feols(
+#   variable_rate_1 ~
+#     high_renewable +
+#     i(TDU_service_territory, ref = "Eversource") +
+#     demean_contract_term_1 + contract_2 +
+#     early_termination_fee +
+#     airline + charity + gift_card + giftcard_amount +
+#     homedepot + opt_in + rebate + shop_dine +
+#     i(eligibility_restriction, ref = "No") +
+#     load_factor + enroll_online + new_customer_only 
+#   | supplier,                     # uncomment for supplier FE
+#   data  = df_version2_w,
+#   vcov  = "hetero",
+#   split = ~ week
+# )
+# 
+# # 2) Build a clean month index, then pair it with the model list
+# mods <- as.list(m_multi)
+# month_levels <- sort(unique(df_version2_w$week[!is.na(df_version2_w$week)]))
+# 
+# coef_df <- map2_dfr(
+#   month_levels, mods,
+#   ~ {
+#     fit <- .y
+#     ct  <- summary(fit)$coeftable
+# 
+#     # Skip month if the coefficient isn't present (e.g., dropped for no variation)
+#     if (!"high_renewable" %in% rownames(ct)) return(NULL)
+# 
+#     ci <- suppressMessages(confint(fit, "high_renewable"))
+#     tibble(
+#       week = .x,
+#       estimate  = unname(ct["high_renewable", "Estimate"]),
+#       p_value   = unname(ct["high_renewable", "Pr(>|t|)"]),
+#       ci_lower  = as.numeric(ci[1]),
+#       ci_upper  = as.numeric(ci[2]),
+#       n_obs     = nobs(fit)
+#     )
+#   }
+# ) %>% arrange(week)
+# 
+# # 3) Plot
+# ggplot(coef_df, aes(x = week, y = estimate)) +
+#   geom_hline(yintercept = 0, linetype = "dashed") +
+#   geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+#   geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2) +
+#   geom_line(linewidth = 1) +
+#   geom_point(size = 1.5) +
+#   labs(
+#     x = "Week",
+#     y = "Hedonic coefficient on high_renewable",
+#     title = "Hedonic premium for 100% renewable (w Supplier FE)",
+#     subtitle = "Point estimates with 95% CIs (White/HC SEs)"
+#   ) +
+#   theme_minimal(base_size = 13)
+# 
+# # y = outcome, x = running variable, cutoff at 0
+# out <- rdrobust(coef_df$estimate, coef_df$week, c = 37)
+# summary(out)
+# 
+# # Plot
+# rdplot(coef_df$estimate, 
+#        coef_df$week, 
+#        kernel = "triangular",
+#        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (triangular)",
+#        c = 37)
+# 
+# rdplot(coef_df$estimate, 
+#        coef_df$week, 
+#        kernel = "epanechnikov",
+#        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (epanechnikov)",
+#        c = 37)
+# 
+# rdplot(coef_df$estimate, 
+#        coef_df$week, 
+#        kernel = "uniform",
+#        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (uniform)",
+#        c = 37)
 
 ```
 
 ```{r weekly wo supplier fe (reduced data)}
-# 1) Estimate one model per month
-m_multi <- feols(
-  variable_rate_1 ~
-    high_renewable +
-    i(TDU_service_territory, ref = "Eversource") +
-    demean_contract_term_1 + contract_2 +
-    early_termination_fee +
-    airline + charity + gift_card + giftcard_amount +
-    homedepot + opt_in + rebate + shop_dine +
-    i(eligibility_restriction, ref = "No") +
-    load_factor + enroll_online + new_customer_only, 
-  # | supplier,                     # uncomment for supplier FE
-  data  = df_version2_w,
-  vcov  = "hetero",
-  split = ~ week
-)
-
-# 2) Build a clean month index, then pair it with the model list
-mods <- as.list(m_multi)
-month_levels <- sort(unique(df_version2_w$week[!is.na(df_version2_w$week)]))
-
-coef_df <- map2_dfr(
-  month_levels, mods,
-  ~ {
-    fit <- .y
-    ct  <- summary(fit)$coeftable
-
-    # Skip month if the coefficient isn't present (e.g., dropped for no variation)
-    if (!"high_renewable" %in% rownames(ct)) return(NULL)
-
-    ci <- suppressMessages(confint(fit, "high_renewable"))
-    tibble(
-      week = .x,
-      estimate  = unname(ct["high_renewable", "Estimate"]),
-      p_value   = unname(ct["high_renewable", "Pr(>|t|)"]),
-      ci_lower  = as.numeric(ci[1]),
-      ci_upper  = as.numeric(ci[2]),
-      n_obs     = nobs(fit)
-    )
-  }
-) %>% arrange(week)
-
-# 3) Plot
-ggplot(coef_df, aes(x = week, y = estimate)) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
-  geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2) +
-  geom_line(linewidth = 1) +
-  geom_point(size = 1.5) +
-  labs(
-    x = "Week",
-    y = "Hedonic coefficient on high_renewable",
-    title = "Hedonic premium for 100% renewable (wo Supplier FE)",
-    subtitle = "Point estimates with 95% CIs (White/HC SEs)"
-  ) +
-  theme_minimal(base_size = 13)
-
-# y = outcome, x = running variable, cutoff at 0
-out <- rdrobust(coef_df$estimate, coef_df$week, c = 37)
-summary(out)
-
-# Plot
-rdplot(coef_df$estimate, 
-       coef_df$week, 
-       kernel = "triangular",
-       title = "Covariate-Adjusted RD Plot of variable_rate_1 wo Supplier FE (triangular)",
-       c = 37)
-
-rdplot(coef_df$estimate, 
-       coef_df$week, 
-       kernel = "epanechnikov",
-       title = "Covariate-Adjusted RD Plot of variable_rate_1 wo Supplier FE (epanechnikov)",
-       c = 37)
-
-rdplot(coef_df$estimate, 
-       coef_df$week, 
-       kernel = "uniform",
-       title = "Covariate-Adjusted RD Plot of variable_rate_1 wo Supplier FE (uniform)",
-       c = 37)
+# # 1) Estimate one model per month
+# m_multi <- feols(
+#   variable_rate_1 ~
+#     high_renewable +
+#     i(TDU_service_territory, ref = "Eversource") +
+#     demean_contract_term_1 + contract_2 +
+#     early_termination_fee +
+#     airline + charity + gift_card + giftcard_amount +
+#     homedepot + opt_in + rebate + shop_dine +
+#     i(eligibility_restriction, ref = "No") +
+#     load_factor + enroll_online + new_customer_only, 
+#   # | supplier,                     # uncomment for supplier FE
+#   data  = df_version2_w,
+#   vcov  = "hetero",
+#   split = ~ week
+# )
+# 
+# # 2) Build a clean month index, then pair it with the model list
+# mods <- as.list(m_multi)
+# month_levels <- sort(unique(df_version2_w$week[!is.na(df_version2_w$week)]))
+# 
+# coef_df <- map2_dfr(
+#   month_levels, mods,
+#   ~ {
+#     fit <- .y
+#     ct  <- summary(fit)$coeftable
+# 
+#     # Skip month if the coefficient isn't present (e.g., dropped for no variation)
+#     if (!"high_renewable" %in% rownames(ct)) return(NULL)
+# 
+#     ci <- suppressMessages(confint(fit, "high_renewable"))
+#     tibble(
+#       week = .x,
+#       estimate  = unname(ct["high_renewable", "Estimate"]),
+#       p_value   = unname(ct["high_renewable", "Pr(>|t|)"]),
+#       ci_lower  = as.numeric(ci[1]),
+#       ci_upper  = as.numeric(ci[2]),
+#       n_obs     = nobs(fit)
+#     )
+#   }
+# ) %>% arrange(week)
+# 
+# # 3) Plot
+# ggplot(coef_df, aes(x = week, y = estimate)) +
+#   geom_hline(yintercept = 0, linetype = "dashed") +
+#   geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+#   geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2) +
+#   geom_line(linewidth = 1) +
+#   geom_point(size = 1.5) +
+#   labs(
+#     x = "Week",
+#     y = "Hedonic coefficient on high_renewable",
+#     title = "Hedonic premium for 100% renewable (wo Supplier FE)",
+#     subtitle = "Point estimates with 95% CIs (White/HC SEs)"
+#   ) +
+#   theme_minimal(base_size = 13)
+# 
+# # y = outcome, x = running variable, cutoff at 0
+# out <- rdrobust(coef_df$estimate, coef_df$week, c = 37)
+# summary(out)
+# 
+# # Plot
+# rdplot(coef_df$estimate, 
+#        coef_df$week, 
+#        kernel = "triangular",
+#        title = "Covariate-Adjusted RD Plot of variable_rate_1 wo Supplier FE (triangular)",
+#        c = 37)
+# 
+# rdplot(coef_df$estimate, 
+#        coef_df$week, 
+#        kernel = "epanechnikov",
+#        title = "Covariate-Adjusted RD Plot of variable_rate_1 wo Supplier FE (epanechnikov)",
+#        c = 37)
+# 
+# rdplot(coef_df$estimate, 
+#        coef_df$week, 
+#        kernel = "uniform",
+#        title = "Covariate-Adjusted RD Plot of variable_rate_1 wo Supplier FE (uniform)",
+#        c = 37)
 
 ```
 
@@ -866,10 +981,12 @@ cov_num <- c("high_renewable", "TDU_service_territory", "demean_contract_term_1"
              "contract_2", "early_termination_fee", "airline", "charity",
              "gift_card", "giftcard_amount", "homedepot", "opt_in", 
              "rebate", "shop_dine", "eligibility_restriction",
-             "enroll_online", "new_customer_only", "load_factor", "season", "year")
+             "enroll_online", "new_customer_only", "load_factor", "season", "year",
+             "monthly_rec_price", "lag_rec_price"
+             )
 
 
-df_version2 <- df_version2_w %>% filter(high_renewable==1)
+df_version2 <- df_version1 %>% filter(high_renewable==1)
 df_version2$days_to_cutoff <- as.numeric(df_version2$Date - treatment_date)
 
 # 1. Select only the covariate columns from the main data frame
@@ -909,9 +1026,11 @@ cov_num <- c("high_renewable", "TDU_service_territory", "demean_contract_term_1"
              "gift_card", "giftcard_amount", "homedepot", "opt_in", 
              "rebate", "shop_dine", "eligibility_restriction",
              "enroll_online", "new_customer_only", "load_factor",
-             "supplier", "season", "year")
+             "supplier", "season", "year",
+             "monthly_rec_price", "lag_rec_price"
+)
 
-df_version2 <- df_version2_w %>% filter(high_renewable==1)
+df_version2 <- df_version1 %>% filter(high_renewable==1)
 df_version2$days_to_cutoff <- as.numeric(df_version2$Date - treatment_date)
 
 # 1. Select only the covariate columns from the main data frame

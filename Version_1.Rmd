@@ -7,10 +7,13 @@ date: "2025-10-09"
 (Version 1: constant WTP for other characteristic): Regress price on all characteristics except the characteristic of interest, take the residuals, and separately plot the mean for high- & low-renewable plans at regular time intervals pre/post policy change 
 Also plot the difference between the high-renewable and low-renewable means 
 
+
+estimated savings = cost of the default plan less the monthly cost
+estimated monthly cost = price*750 kWh 
 ```{r setup}
 knitr::opts_chunk$set(echo = TRUE)
 # df_version1 <- readRDS("df_trimmed.rds")
-df_version1 <- readRDS("df_version1.rds")
+df_version1 <- readRDS("df_version1_w_recprice.rds")
 pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis, skimr, did, DIDmultiplegt, rdrobust)
 
 options(max.print = 100000)  # set to 100k
@@ -19,8 +22,10 @@ round_up_3 <- function(x) {
   ceiling(x * 1000) / 1000
 }
 treatment_date <- as.Date("2021-09-14")
+# colnames(df_version1)
 
 ```
+
 
 ```{r week&month variable}
 df_version1 <- df_version1 %>%
@@ -505,6 +510,7 @@ ggplot(diff_resid, aes(x = time_period, y = diff)) +
   theme_minimal()
 
 ```
+
 ```{r model 2}
 table(df_version1$giftcard_amount)
 mean(df_version1$giftcard_amount)
@@ -527,7 +533,6 @@ model_fe <- feols(
     shop_dine +
     i(eligibility_restriction, ref = "No") +
     load_factor + 
-    load_factor_num +
     enroll_online + new_customer_only +
     year 
   + i(season, ref = "summer")
@@ -1151,7 +1156,7 @@ ggplot(df_version1, aes(x = estimated_monthly_cost, y = monthly_cost)) +
   theme_minimal() 
 
 table(df_version1$diff_cost, useNA = "ifany")
-
+summary(df_outlier$diff_cost)
 
 df_outlier <- df_version1 %>%
   filter(diff_cost > 1) 
@@ -1166,8 +1171,16 @@ table(df_outlier$eligibility_restriction)
 table(df_outlier$year_month) # all from 2021 Jan or Feb
 table(df_outlier$contract_term_1)
 table(df_outlier$estimated_savings)
+summary(df_version1$variable_rate_1)
+summary(df_outlier$variable_rate_1)
+table(df_outlier$percent_renewable)
+table(df_version1$percent_renewable)
+table(df_version1$rate_type)
 
 saveRDS(df_outlier, file="df_outlier.rds")
+write.csv(df_outlier, "df_outlier.csv", row.names = FALSE)
+write.csv(df_version1, "df_version1.csv", row.names = FALSE)
+
 ```
 
 ```{r incentive switch}
@@ -2132,6 +2145,8 @@ print(p_es)
 ```
 
 ```{r RD}
+# (Version 1: constant WTP for other characteristic): regress price on all control characteristics (can partial out), high renewable, time, post, time*post + (high renewable)*post+ (high renewable)*time + (high renewable)*time*post (coef of interest is (high renewable)*post) 
+
 # ==== 0) Inputs (rename to your columns) ====
 df <- df_version1
 df <- df %>%
@@ -2298,4 +2313,118 @@ cat("\nCoef (", coef_name, "): ", round(est, 4),
     "\n95% CI: ", paste(round(ci, 4), collapse = " , "), "\n", sep = "")
 
 ```
+
+```{r optimal bandwidth}
+# for week, +-11.
+# Refer to BW est. (h) from rdrobust
+```
+
+```{r compute monthly voluntary REC prices}
+# voluntaryRECprices <- read.csv("ExtractedPrices.csv")
+# voluntaryRECprices <- voluntaryRECprices %>%
+#   mutate(
+#     year = as.numeric(substr(Date, 1, 4)),
+#     decimal = as.numeric(substr(Date, 6, 8)),
+#     month_in_year = as.numeric(cut(decimal,
+#                 breaks = seq(0, 1000, length.out = 13),
+#                 include.lowest = TRUE,
+#                 labels = 1:12))
+#     ) %>% 
+#   filter(year>2019, year<2023)
+# cutoffs <- seq(0, 1000, length.out = 13) 
+# cutoffs
+# monthly_rec <- voluntaryRECprices %>% group_by(year, month_in_year) %>% summarise(monthly_rec_price = mean(Price), .groups = "drop")
+# monthly_rec <- monthly_rec %>%
+#   bind_rows(
+#     tibble(
+#       year = 2022,
+#       month_in_year = 6,
+#       monthly_rec_price = 2.68
+#     )
+#   ) %>% 
+#   arrange(year, month_in_year)
+# monthly_rec %<>% mutate(lag_rec_price = lag(monthly_rec_price)) 
+# monthly_rec %<>%
+#   mutate(lag_rec_price =
+#            ifelse(year == 2020 & month_in_year == 1,
+#                   5.412,
+#                   lag_rec_price))
+# 
+# #manual pick: 2020-12 5.412 2022-6 2.68 2023-1 2.49
+# # Join with data
+# df_version1 %<>% left_join(monthly_rec, by=c("year", "month_in_year")) 
+#     
+# colSums(is.na(df_version1))
+# # df_version1 %>% filter(is.na(df_version1$monthly_rec_price)) %>% count(year_month)
+
+```
+
+```{r RD Version 1}
+# regress price on all control characteristics (can partial out), high renewable, time, post, time*post + (high renewable)*post+ (high renewable)*time + (high renewable)*time*post (coef of interest is (high renewable)*post) 
+# high_renewable == 1 if percent_renewable==100
+df_version1 %>% count(week)
+df_version1 %>% count(post)
+df_version1 %>% count(high_renewable)
+df_version1 %>% count(month_seq)
+summary(df_version1$variable_rate_1)
+df_version1 %>% count(early_termination_fee)
+# post == 1 once day/week/month reaches the policy implementation date 2021/09/14
+df_version1 %<>% mutate(post = ifelse(Date>=treatment_date, 1, 0), post_w = ifelse(week>=37, 1,0), post_m = ifelse(month_seq>=9, 1,0), month_c = month_seq - 9, week_c = week - 37, giftcard_amount_c = giftcard_amount - mean(giftcard_amount))
+df_rdid <- df_version1 %>% filter(week>=26, week<=48)
+df_rdid_m <- df_version1 %>% filter(month_seq >=6, month_seq <=12)
+
+model_week <- feols(
+  variable_rate_1 ~ 
+    high_renewable +
+    # monthly_rec_price +
+    lag_rec_price +
+    post_w +
+    high_renewable*post_w +
+    week_c + week_c:post_w + high_renewable:week_c + high_renewable:week_c:post_w 
+    + i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline + charity + gift_card + giftcard_amount_c +
+    homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only +
+    i(season, ref = "summer")
+    | supplier
+    ,
+  data = df_rdid,
+  # vcov = "hetero"
+  cluster = ~ new_id
+)
+round_up_3(summary(model_week)$coeftable)
+summary(model_week)
+
+model_month <- feols(
+  variable_rate_1 ~ 
+    high_renewable +
+    monthly_rec_price +
+    # lag_rec_price +
+    post_m +
+    high_renewable*post_m +
+    month_c + month_c:post_m + high_renewable:month_c + high_renewable:month_c:post_m
+    + i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline + charity + gift_card + giftcard_amount_c +
+    homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only +
+    i(season, ref = "summer")
+    # | supplier
+    ,
+  data = df_rdid_m,
+  vcov = "hetero"
+)
+round_up_3(summary(model_month)$coeftable)
+summary(model_month)
+
+
+
+```
+
+
 

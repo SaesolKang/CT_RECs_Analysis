@@ -1,0 +1,1284 @@
+---
+title: "Data Examination"
+author: "Sol"
+date: "2025-11-15"
+output: html_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+# df_version1 <- readRDS("df_trimmed.rds")
+df_version1 <- readRDS("df_version1.rds")
+pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis, skimr, did, DIDmultiplegt, rdrobust, rddtools)
+
+options(max.print = 100000)  # set to 100k
+
+round_up_3 <- function(x) {
+  ceiling(x * 1000) / 1000
+}
+treatment_date <- as.Date("2021-09-14")
+```
+
+
+
+
+```{r count the number of plans per week/month}
+summary_n <- df_version1 %>%
+  group_by(week, high_renewable) %>%
+  summarise(n = n(), .groups = "drop")
+
+ggplot(summary_n, aes(x = week, y = n, color = factor(high_renewable), group = high_renewable)) +
+  geom_line(linewidth = 1) +  # Add the trend line
+  geom_point(size = 2) +     
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+  labs(
+    title = "Count (n) Over Time by Renewable Group",
+    x = "Week",
+    y = "Count (n)",
+    color = "High Renewable"  # This renames the legend title
+  ) +
+  theme_minimal()
+
+summary_diff <- df_version1 %>%
+  group_by(week, high_renewable) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  
+  # Step 1: Reshape the data from long format to wide format
+  pivot_wider(
+    names_from = high_renewable,
+    values_from = n,
+    names_prefix = "n_"
+  ) %>%
+  
+  # Step 2: Replace NA with 0
+  # This is crucial: if a specific week has zero observations
+  # for one of the high_renewable levels (e.g., '1'),
+  # the 'pivot_wider' function will result in an NA for that count.
+  replace_na(list(n_0 = 0, n_1 = 0)) %>%
+  
+  # Step 3: Calculate the difference
+  mutate(
+    diff = n_0 - n_1
+  )
+
+ggplot(summary_diff, aes(x = week, y = diff)) +
+  geom_line(linewidth = 1) +  # Add the trend line
+  geom_point(size = 2) +     # Add points for each data point
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+  labs(
+    title = "Difference in Counts (n) Over Time",
+    x = "Week",
+    y = "Difference (Count 0 - Count 1)" # Updated y-axis label to reflect 'diff'
+  ) +
+  theme_minimal()
+# I don't see a special pattern
+
+# Month (duplicated)
+summary_n <- df_version1 %>%
+  group_by(year_month, high_renewable) %>%
+  summarise(n = n(), .groups = "drop")
+
+ggplot(summary_n, aes(x = year_month, y = n, color = factor(high_renewable), group = high_renewable)) +
+  geom_line(linewidth = 1) +  # Add the trend line
+  geom_point(size = 2) +     
+  geom_vline(xintercept = 9, color = "red", linetype = "dashed", linewidth = 1) +
+  labs(
+    title = "Count (n) Over Time by Renewable Group",
+    x = "Month",
+    y = "Count (n)",
+    color = "High Renewable"  # This renames the legend title
+  ) +
+  theme_minimal()
+
+# Month (deduplicated)
+summary_n <- df_version1 %>%
+  distinct(year_month, high_renewable, new_id) %>% 
+  group_by(year_month, high_renewable) %>%
+  summarise(n = n(), .groups = "drop")
+
+ggplot(summary_n, aes(x = year_month, y = n, color = factor(high_renewable), group = high_renewable)) +
+  geom_line(linewidth = 1) +  # Add the trend line
+  geom_point(size = 2) +     
+  geom_vline(xintercept = 9, color = "red", linetype = "dashed", linewidth = 1) +
+  labs(
+    title = "Count (n) Over Time by Renewable Group",
+    x = "Month",
+    y = "Count (n)",
+    color = "High Renewable"  # This renames the legend title
+  ) +
+  theme_minimal()
+
+# count the number of distinct plans
+# before
+df_version1 %<>% mutate(treat_week = ifelse(week<37, 0, 1))
+
+summary_diff2 <- df_version1 %>%
+  group_by(week, high_renewable, treat_week) %>%
+  summarise(n = n_distinct(new_id), .groups = "drop") %>% 
+  pivot_wider(
+    names_from = high_renewable,
+    values_from = n,
+    names_prefix = "n_"
+  ) %>%
+  
+  # Step 2: Replace NA with 0
+  # This is crucial: if a specific week has zero observations
+  # for one of the high_renewable levels (e.g., '1'),
+  # the 'pivot_wider' function will result in an NA for that count.
+  replace_na(list(n_0 = 0, n_1 = 0)) %>%
+  
+  # Step 3: Calculate the difference
+  mutate(
+    diff = n_0 - n_1
+  )
+
+ggplot(summary_diff2, aes(x = week, y = diff)) +
+  geom_line(linewidth = 1) +  # Add the trend line
+  geom_point(size = 2) +     # Add points for each data point
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+  labs(
+    title = "Difference in Counts (n) Over Time",
+    x = "Week",
+    y = "Difference (Count 0 - Count 1)" # Updated y-axis label to reflect 'diff'
+  ) +
+  theme_minimal()
+# It looks like the number of plans reduced in both high and low renewable plans. 
+# To confirm this, conduct a t-test using the difference.
+
+```
+
+
+```{r number of plans t-test}
+# Data without distinct(new_id)
+################################################################################
+weekly_data <- df_version1 %>%
+    group_by(week, high_renewable) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  
+  # Step 1: Reshape the data from long format to wide format
+  pivot_wider(
+    names_from = high_renewable,
+    values_from = n,
+    names_prefix = "n_"
+  ) %>%
+  
+  # Step 2: Replace NA with 0
+  # This is crucial: if a specific week has zero observations
+  # for one of the high_renewable levels (e.g., '1'),
+  # the 'pivot_wider' function will result in an NA for that count.
+  replace_na(list(n_0 = 0, n_1 = 0)) %>%
+  
+  # Step 3: Calculate the difference
+  mutate(
+    diff = n_0 - n_1
+  )
+
+# 3. Split into Pre and Post periods
+cutoff_week <- 37
+
+pre_period <- weekly_data %>% filter(week < cutoff_week)
+post_period <- weekly_data %>% filter(week >= cutoff_week)
+
+# 4. Perform Welch's t-test
+t_test_result <- t.test(pre_period$diff, post_period$diff, var.equal = FALSE)
+
+# Did the average difference across the entire post-period change compared to the average of the entire pre-period?
+# --- Output Results ---
+print(t_test_result)
+
+# distribution of the difference before&after the policy
+ggplot(weekly_data, aes(x = diff, fill = week >= cutoff_week)) +
+  geom_density(alpha = 0.5) +
+  labs(title = "Distribution of Weekly Differences (Low - High)",
+       fill = "Is Post-Date?",
+       x = "Difference in Count") +
+  theme_minimal()
+
+################################################################################
+# 1. Establish the "Truth" from the Pre-Period
+# We calculate the Mean and Standard Deviation of the baseline era
+pre_mean <- mean(pre_period$diff)
+pre_sd   <- sd(pre_period$diff)
+
+# 2. Test each week in the Post-Period individually
+post_analysis <- post_period %>%
+  mutate(
+    # Calculate Z-score: (Observation - Baseline_Mean) / Baseline_SD
+    z_score = (diff - pre_mean) / pre_sd,
+    
+    # Calculate a p-value for this specific week (2-tailed)
+    p_value = 2 * (1 - pnorm(abs(z_score))),
+    
+    # Flag if it is significantly different (alpha = 0.05)
+    is_significant = p_value < 0.05
+  )
+
+# 3. View the results
+print(post_analysis %>% select(week, diff, z_score, p_value, is_significant))
+
+# Calculate the bounds based on Pre-Period
+upper_bound <- pre_mean + 1.96 * pre_sd
+lower_bound <- pre_mean - 1.96 * pre_sd
+
+ggplot(weekly_data, aes(x = week, y = diff)) +
+  # 1. Add the "Normal Range" FIRST (so points sit on top of it)
+  annotate("rect", xmin = -Inf, xmax = Inf, ymin = lower_bound, ymax = upper_bound, 
+           fill = "blue", alpha = 0.1) +
+  
+  # 2. Plot the difference line and points
+  geom_line() +
+  geom_point() +
+  
+  # 3. Add the cutoff line
+  geom_vline(xintercept = cutoff_week, linetype = "dashed", color = "red") +
+  
+  labs(title = "Weekly Difference vs. Pre-Period Normal Range",
+       subtitle = "Shaded area represents 95% confidence interval of the Pre-period distribution",
+       y = "Difference (Low - High)",
+       x = "Week Number") +
+  theme_minimal()
+
+################################################################################
+weekly_long <- df_version1 %>%
+  group_by(week, high_renewable) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  mutate(
+    post = ifelse(week >= 37, 1, 0)
+  )
+
+did_model <- feols(
+  n ~ post * high_renewable | week,
+  data = weekly_long
+)
+summary(did_model)
+# indifferent.
+
+###############################################################################
+# Data with distinct(new_id)
+################################################################################
+weekly_data <- df_version1 %>%
+    group_by(week, high_renewable) %>%
+  summarise(n = n_distinct(new_id), .groups = "drop") %>%
+  
+  # Step 1: Reshape the data from long format to wide format
+  pivot_wider(
+    names_from = high_renewable,
+    values_from = n,
+    names_prefix = "n_"
+  ) %>%
+  
+  # Step 2: Replace NA with 0
+  # This is crucial: if a specific week has zero observations
+  # for one of the high_renewable levels (e.g., '1'),
+  # the 'pivot_wider' function will result in an NA for that count.
+  replace_na(list(n_0 = 0, n_1 = 0)) %>%
+  
+  # Step 3: Calculate the difference
+  mutate(
+    diff = n_0 - n_1
+  )
+
+# 3. Split into Pre and Post periods
+cutoff_week <- 37
+
+pre_period <- weekly_data %>% filter(week < cutoff_week)
+post_period <- weekly_data %>% filter(week >= cutoff_week)
+
+# 4. Perform Welch's t-test
+t_test_result <- t.test(pre_period$diff, post_period$diff, var.equal = FALSE)
+
+# Did the average difference across the entire post-period change compared to the average of the entire pre-period?
+# --- Output Results ---
+print(t_test_result)
+
+# distribution of the difference before&after the policy
+ggplot(weekly_data, aes(x = diff, fill = week >= cutoff_week)) +
+  geom_density(alpha = 0.5) +
+  labs(title = "Distribution of Weekly Differences (Low - High)",
+       fill = "Is Post-Date?",
+       x = "Difference in Count") +
+  theme_minimal()
+
+################################################################################
+# 1. Establish the "Truth" from the Pre-Period
+# We calculate the Mean and Standard Deviation of the baseline era
+pre_mean <- mean(pre_period$diff)
+pre_sd   <- sd(pre_period$diff)
+
+# 2. Test each week in the Post-Period individually
+post_analysis <- post_period %>%
+  mutate(
+    # Calculate Z-score: (Observation - Baseline_Mean) / Baseline_SD
+    z_score = (diff - pre_mean) / pre_sd,
+    
+    # Calculate a p-value for this specific week (2-tailed)
+    p_value = 2 * (1 - pnorm(abs(z_score))),
+    
+    # Flag if it is significantly different (alpha = 0.05)
+    is_significant = p_value < 0.05
+  )
+
+# 3. View the results
+print(post_analysis %>% select(week, diff, z_score, p_value, is_significant))
+
+# Calculate the bounds based on Pre-Period
+upper_bound <- pre_mean + 1.96 * pre_sd
+lower_bound <- pre_mean - 1.96 * pre_sd
+
+ggplot(weekly_data, aes(x = week, y = diff)) +
+  # 1. Add the "Normal Range" FIRST (so points sit on top of it)
+  annotate("rect", xmin = -Inf, xmax = Inf, ymin = lower_bound, ymax = upper_bound, 
+           fill = "blue", alpha = 0.1) +
+  
+  # 2. Plot the difference line and points
+  geom_line() +
+  geom_point() +
+  
+  # 3. Add the cutoff line
+  geom_vline(xintercept = cutoff_week, linetype = "dashed", color = "red") +
+  
+  labs(title = "Weekly Difference vs. Pre-Period Normal Range",
+       subtitle = "Shaded area represents 95% confidence interval of the Pre-period distribution",
+       y = "Difference (Low - High)",
+       x = "Week Number") +
+  theme_minimal()
+
+################################################################################
+weekly_long <- df_version1 %>%
+  group_by(week, high_renewable) %>%
+  summarise(n = n_distinct(new_id), .groups = "drop") %>%
+  mutate(
+    post = ifelse(week >= 37, 1, 0)
+  )
+
+did_model <- feols(
+  n ~ post * high_renewable | week,
+  data = weekly_long
+)
+summary(did_model)
+# indifferent.
+```
+
+Is the incentive switch happening only within high renewable plans? Look for differences in changes across low- and high-renewable plans 
+```{r incentive switch}
+# plot the incentive distribution per high & low renewable plans before and after the policy
+colnames(df_version1)
+table(df_version1$incentive_simple)
+incentive_levels <- c(
+  "Airline miles", "Charitable donation", "Gift Card (opt-in)", 
+  "Gift Card; $100", "Gift Card; $100; Home Depot", "Gift Card; $15", 
+  "Gift Card; $200", "Gift Card; $25", "None", "Rebate", 
+  "Shopping/Dining Rewards"
+)
+incentive_colors <- scales::hue_pal()(length(incentive_levels))
+# Create the named vector
+named_color_map <- setNames(incentive_colors, incentive_levels)
+
+# before
+df_before <- df_version1 %>% filter(Date < treatment_date) %>% select(-Date, -week_start, -week, -week_f, -month_start, -month_seq, -month_seq_f, -month_in_year, -month_in_year_f, -month_label, -year_month, -year, -year_f, -date_downloaded) %>% distinct()
+
+summary_proportions <- df_before %>%
+  # Ensure the grouping variable is correct
+  group_by(high_renewable) %>%
+  # Count the occurrences of each incentive_simple level within the high_renewable group
+  count(incentive_simple) %>%
+  # Calculate the proportion (ratio) of n to the total sum of n in that group
+  mutate(
+    proportion = n / sum(n)
+  ) %>%
+  ungroup()
+
+# 2. Plot the pre-calculated data using geom_col (for summarized data)
+ggplot(summary_proportions, aes(x = factor(high_renewable), y = proportion, fill = factor(incentive_simple))) +
+  geom_col() +
+  
+  # --- CRITICAL STEP: Use the named color map ---
+  scale_fill_manual(values = named_color_map) +
+  
+  labs(
+    title = "Proportional Distribution of Incentive_Simple by Renewable Group Before Relabeling",
+    x = "High Renewable Group",
+    y = "Proportion / Ratio",
+    fill = "Incentive Type"
+  ) +
+  scale_y_continuous(labels = scales::percent) + 
+  theme_minimal()
+# High renewable plans have more donations, more gift cards, more rebate, and more hsopping/dining rewards.
+
+summary_proportions <- df_version1 %>% filter(Date < treatment_date)  %>%
+  # Ensure the grouping variable is correct
+  group_by(high_renewable) %>%
+  # Count the occurrences of each incentive_simple level within the high_renewable group
+  count(incentive_simple) %>%
+  # Calculate the proportion (ratio) of n to the total sum of n in that group
+  mutate(
+    proportion = n / sum(n)
+  ) %>%
+  ungroup()
+
+ggplot(summary_proportions, aes(x = factor(high_renewable), y = proportion, fill = factor(incentive_simple))) +
+  geom_col() +
+  
+  # --- CRITICAL STEP: Use the named color map ---
+  scale_fill_manual(values = named_color_map) +
+  
+  labs(
+    title = "Proportional Distribution of Incentive_Simple by Renewable Group Before Relabeling",
+    x = "High Renewable Group",
+    y = "Proportion / Ratio",
+    fill = "Incentive Type"
+  ) +
+  scale_y_continuous(labels = scales::percent) + 
+  theme_minimal()
+# When not deduplicating, high renewable plans have less airline miles, less donation, more gift cards, more rebates, and much more shopping/dining rewards.
+
+# after
+df_after <- df_version1 %>% filter(Date >= treatment_date) %>% select(-Date, -week_start, -week, -week_f, -month_start, -month_seq, -month_seq_f, -month_in_year, -month_in_year_f, -month_label, -year_month, -year, -year_f, -date_downloaded) %>% distinct()
+
+summary_proportions <- df_after %>%
+  # Ensure the grouping variable is correct
+  group_by(high_renewable) %>%
+  # Count the occurrences of each incentive_simple level within the high_renewable group
+  count(incentive_simple) %>%
+  # Calculate the proportion (ratio) of n to the total sum of n in that group
+  mutate(
+    proportion = n / sum(n)
+  ) %>%
+  ungroup()
+
+# 2. Plot the pre-calculated data using geom_col (for summarized data)
+ggplot(summary_proportions, aes(x = factor(high_renewable), y = proportion, fill = factor(incentive_simple))) +
+  geom_col() +
+  
+  # --- CRITICAL STEP: Use the named color map ---
+  scale_fill_manual(values = named_color_map) +
+  
+  labs(
+    title = "Proportional Distribution of Incentive_Simple by Renewable Group After Relabeling",
+    x = "High Renewable Group",
+    y = "Proportion / Ratio",
+    fill = "Incentive Type"
+  ) +
+  scale_y_continuous(labels = scales::percent) + 
+  theme_minimal()
+# After the policy, high renewable plans have more opt-in gift cards, 100$ gift cards, more rebate, and more shopping/dining rewards.
+
+summary_proportions <- df_version1 %>% filter(Date >= treatment_date)  %>%
+  # Ensure the grouping variable is correct
+  group_by(high_renewable) %>%
+  # Count the occurrences of each incentive_simple level within the high_renewable group
+  count(incentive_simple) %>%
+  # Calculate the proportion (ratio) of n to the total sum of n in that group
+  mutate(
+    proportion = n / sum(n)
+  ) %>%
+  ungroup()
+
+ggplot(summary_proportions, aes(x = factor(high_renewable), y = proportion, fill = factor(incentive_simple))) +
+  geom_col() +
+  
+  # --- CRITICAL STEP: Use the named color map ---
+  scale_fill_manual(values = named_color_map) +
+  
+  labs(
+    title = "Proportional Distribution of Incentive_Simple by Renewable Group After Relabeling",
+    x = "High Renewable Group",
+    y = "Proportion / Ratio",
+    fill = "Incentive Type"
+  ) +
+  scale_y_continuous(labels = scales::percent) + 
+  theme_minimal()
+# When not deduplicating, high renewable plans have less airline miles, less donation, more gift cards (but not dominant), much more rebates, and much more shopping/dining rewards.
+```
+```{r incentive comparison}
+colnames(df_version1)
+# Incentive changes per high and low renewable plans over time
+table(df_version1$incentive_simple)
+incentive_colors <- c(
+  "Airline miles"              = "red",   # red
+  "Charitable donation"        = "#7CAE00",   # green
+  "Gift Card (opt-in)"         = "#F1EEF6",   # very light purple 
+  "Gift Card; $15"             = "#BDC9E1",   # light purple 
+  "Gift Card; $25"             = "#74A9CF",   # medium purple 
+  "Gift Card; $100"            = "#4A7BA7",   # slightly darker than $25
+  "Gift Card; $100; Home Depot"= "#00BFC4",   # cyan 
+  "Gift Card; $200"            = "#045A8D",   # darkest purple
+  "None"                       = "purple",   # purple
+  "Rebate"                     = "#FB9A99",   # pink
+  "Shopping/Dining Rewards"    = "#FDBF6F"    # orange
+)
+
+# Create the named vector
+named_color_map <- incentive_colors
+
+# Duplicated
+summary_proportions <- df_version1 %>%
+  group_by(high_renewable, year_month, incentive_simple) %>%
+  summarise(n = n(), .groups = "drop_last") %>%
+  mutate(proportion = n / sum(n)) %>%
+  ungroup()
+
+ggplot(summary_proportions,
+       aes(x = year_month,
+           y = proportion,
+           fill = factor(incentive_simple))) +
+  geom_col() +
+  scale_fill_manual(values = named_color_map) +
+  labs(
+    title = "Proportional Distribution of Incentive Types by Year-Month",
+    x = "Year-Month",
+    y = "Proportion",
+    fill = "Incentive Type"
+  ) +
+  scale_y_continuous(labels = scales::percent_format()) +
+  facet_wrap(~ high_renewable, nrow = 2) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Deduplicated
+summary_proportions <- df_version1 %>%
+  distinct(high_renewable, year_month, incentive_simple, new_id, .keep_all = TRUE) %>% 
+  group_by(high_renewable, year_month, incentive_simple) %>%
+  summarise(n = n(), .groups = "drop_last") %>%
+  mutate(proportion = n / sum(n)) %>%
+  ungroup()
+
+ggplot(summary_proportions,
+       aes(x = year_month,
+           y = proportion,
+           fill = factor(incentive_simple))) +
+  geom_col() +
+  scale_fill_manual(values = named_color_map) +
+  labs(
+    title = "Proportional Distribution of Incentive Types by Year-Month (Deduplicated)",
+    x = "Year-Month",
+    y = "Proportion",
+    fill = "Incentive Type"
+  ) +
+  scale_y_continuous(labels = scales::percent_format()) +
+  facet_wrap(~ high_renewable, nrow = 2) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+
+# How many plans change their incentive_simple?
+summary_incen <- df_version1 %>%
+  arrange(Date) %>% 
+  group_by(new_id, high_renewable) %>%
+  summarise(
+    incentives = paste(unique(incentive_simple), collapse = ", "),
+    n_incen = n_distinct(incentive_simple),
+    .groups = "drop"
+  )
+summary_incen %>% filter(high_renewable==0) %>% count(incentives) %>% arrange(desc(n))
+# Most common incentive is None, followed by $25 gift cards, miles, donation, rebate
+summary_incen %>% filter(high_renewable==1) %>% count(incentives) %>% arrange(desc(n))
+# Most common incentive is None, followed by $25 gift card, rebate, shop&dine rewards
+summary_incen %>% filter(high_renewable==0) %>% count(n_incen) %>% arrange(desc(n))
+# 1~7
+summary_incen %>% filter(high_renewable==1) %>% count(n_incen) %>% arrange(desc(n))
+# 1~5
+
+```
+```{r avg plan price per month}
+summary_price <- df_version1 %>%
+  group_by(high_renewable, year_month) %>%
+  summarise(avg_price = mean(variable_rate_1), .groups = "drop_last") %>%
+  ungroup()
+ggplot(summary_price,
+       aes(x = year_month,
+           y = avg_price,
+           color = factor(high_renewable),
+           group = high_renewable)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 2) +
+    geom_vline(xintercept = 9, color = "red", linewidth = 1) +
+  scale_color_manual(
+    values = c("0" = "#4A90E2",   # blue
+               "1" = "#D0021B"),  # red
+    labels = c("Low Renewable", "High Renewable")
+  ) +
+  labs(
+    title = "Average Variable Price by Year-Month",
+    x = "Year-Month",
+    y = "Average Price (cents/kWh)",
+    color = "Renewable Group"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+```
+
+
+```{r incentive by supplier}
+# 1. Create a Time Period variable in the full dataset
+df_plotting <- df_version1 %>%
+  # Create the Time Period factor variable
+  mutate(
+    Time_Period = factor(
+      ifelse(Date < treatment_date, "Before Treatment", "After Treatment"),
+      levels = c("Before Treatment", "After Treatment")
+    ),
+    # Create the Combined Group for x-axis (temporarily as character)
+    Combined_Group_char = case_when(
+      high_renewable == 0 & Time_Period == "Before Treatment" ~ "Low Renewable (Before)",
+      high_renewable == 0 & Time_Period == "After Treatment" ~ "Low Renewable (After)",
+      high_renewable == 1 & Time_Period == "Before Treatment" ~ "High Renewable (Before)",
+      high_renewable == 1 & Time_Period == "After Treatment" ~ "High Renewable (After)"
+    ),
+    # NOW SET THE CORRECT FACTOR ORDER: Grouped by Renewable Level
+    Combined_Group = factor(Combined_Group_char, 
+                            levels = c(
+                              "Low Renewable (Before)",  # 1. Low Renewable (Before)
+                              "Low Renewable (After)",   # 2. Low Renewable (After)
+                              "High Renewable (Before)", # 3. High Renewable (Before)
+                              "High Renewable (After)"   # 4. High Renewable (After)
+                            )
+    )
+  )
+
+# 2. Calculate Proportions (Counts and Ratios)
+summary_faceted <- df_plotting %>%
+  # Group by all three variables that define the bars' context
+  group_by(supplier, high_renewable, Time_Period, Combined_Group) %>%
+  
+  # Count the occurrences of each incentive_simple level within the group
+  count(incentive_simple) %>%
+  
+  # Calculate the proportion (ratio) of n to the total sum of n in that group
+  mutate(
+    proportion = n / sum(n)
+  ) %>%
+  ungroup()
+
+ggplot(summary_faceted, 
+       aes(x = Combined_Group, # Use the correctly ordered factor
+           y = proportion, 
+           fill = factor(incentive_simple))) +
+  
+  # Use geom_col for the stacked bars
+  geom_col() +
+  
+  # --- Facet the plot by supplier ---
+  facet_wrap(~ supplier, 
+             ncol = 4, # Adjust the number of columns as needed
+             scales = "free_x") +
+  
+  # --- Use the named color map ---
+  scale_fill_manual(values = named_color_map) +
+  
+  # Formatting and Labels
+  labs(
+    title = "Incentive Composition Before vs. After Treatment by Renewable Group",
+    x = "Plan Type and Time Period",
+    y = "Proportion / Ratio",
+    fill = "Incentive Type"
+  ) +
+  scale_y_continuous(labels = scales::percent) +
+  # Rotate x-axis labels to prevent overlap
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+    strip.text = element_text(face = "bold") # Bold the facet titles (supplier names)
+  )
+
+incentive_levels <- c(
+  "Airline miles", "Charitable donation", "Gift Card (opt-in)", 
+  "Gift Card; $100", "Gift Card; $100; Home Depot", "Gift Card; $15", 
+  "Gift Card; $200", "Gift Card; $25", "None", "Rebate", 
+  "Shopping/Dining Rewards"
+)
+incentive_colors <- scales::hue_pal()(length(incentive_levels))
+# Create the named vector
+named_color_map <- setNames(incentive_colors, incentive_levels)
+# 1. Create a Time Period variable in the full dataset
+df_plotting <- df_version1 %>%
+  # Create the Time Period factor variable
+  mutate(
+    Time_Period = factor(
+      ifelse(Date < treatment_date, "Before Treatment", "After Treatment"),
+      levels = c("Before Treatment", "After Treatment")
+    ),
+    # Create the Combined Group for x-axis
+    Combined_Group_char = case_when(
+      high_renewable == 0 & Time_Period == "Before Treatment" ~ "Low Renewable (Before)",
+      high_renewable == 0 & Time_Period == "After Treatment" ~ "Low Renewable (After)",
+      high_renewable == 1 & Time_Period == "Before Treatment" ~ "High Renewable (Before)",
+      high_renewable == 1 & Time_Period == "After Treatment" ~ "High Renewable (After)"
+    ),
+    # Set the explicit factor order: Before, Before, After, After
+    Combined_Group = factor(Combined_Group_char, 
+                            levels = c(
+                              "Low Renewable (Before)", 
+                              "High Renewable (Before)",
+                              "Low Renewable (After)",   
+                              "High Renewable (After)"   
+                            )
+    )
+  )
+
+# 2. Calculate Proportions (Counts and Ratios)
+summary_faceted <- df_plotting %>%
+  # Group by all three variables that define the bars' context
+  group_by(supplier, high_renewable, Time_Period, Combined_Group) %>%
+  
+  # Count the occurrences of each incentive_simple level within the group
+  count(incentive_simple) %>%
+  
+  # Calculate the proportion (ratio) of n to the total sum of n in that group
+  mutate(
+    proportion = n / sum(n)
+  ) %>%
+  ungroup()
+
+ggplot(summary_faceted, 
+       aes(x = Combined_Group, # Use the re-ordered factor
+           y = proportion, 
+           fill = factor(incentive_simple))) +
+  
+  # Use geom_col for the stacked bars
+  geom_col() +
+  
+  # --- Facet the plot by supplier ---
+  facet_wrap(~ supplier, 
+             ncol = 4, # Adjust the number of columns as needed
+             scales = "free_x") +
+  
+  # --- Use the named color map ---
+  scale_fill_manual(values = named_color_map) +
+  
+  # Formatting and Labels
+  labs(
+    title = "Incentive Composition Before vs. After Treatment by Renewable Group",
+    x = "Plan Type and Time Period",
+    y = "Proportion / Ratio",
+    fill = "Incentive Type"
+  ) +
+  scale_y_continuous(labels = scales::percent) +
+  # Rotate x-axis labels to prevent overlap
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+    strip.text = element_text(face = "bold") # Bold the facet titles (supplier names)
+  )
+
+```
+
+```{r incentive by supplier deduplicated}
+# Define colors and levels (must be run first)
+incentive_levels <- c(
+  "Airline miles", "Charitable donation", "Gift Card (opt-in)", 
+  "Gift Card; $100", "Gift Card; $100; Home Depot", "Gift Card; $15", 
+  "Gift Card; $200", "Gift Card; $25", "None", "Rebate", 
+  "Shopping/Dining Rewards"
+)
+incentive_colors <- scales::hue_pal()(length(incentive_levels))
+named_color_map <- setNames(incentive_colors, incentive_levels)
+
+# --- Data Preparation ---
+df_dedup <- df_version1 %>% 
+  # Create the 'after' variable before removing 'Date'
+  mutate(after = Date >= treatment_date) %>% 
+  # Select variables relevant to the plan type (and exclude time variables)
+  select(-Date, -starts_with("week"), -starts_with("month"), -starts_with("year"), -date_downloaded) %>% 
+  # Deduplicate to count unique plan types
+  distinct()
+
+# 1. Create Time Period and Combined Group factors
+df_plotting <- df_dedup %>%
+  mutate(
+    Time_Period = factor(
+      ifelse(after == 0, "Before Treatment", "After Treatment"),
+      levels = c("Before Treatment", "After Treatment")
+    ),
+    # Create the Combined Group character string
+    Combined_Group_char = case_when(
+      high_renewable == 0 & Time_Period == "Before Treatment" ~ "Low Renewable (Before)",
+      high_renewable == 0 & Time_Period == "After Treatment" ~ "Low Renewable (After)",
+      high_renewable == 1 & Time_Period == "Before Treatment" ~ "High Renewable (Before)",
+      high_renewable == 1 & Time_Period == "After Treatment" ~ "High Renewable (After)"
+    ),
+    # Set the explicit factor order: Low Grouped, then High Grouped
+    Combined_Group = factor(Combined_Group_char, 
+                            levels = c(
+                              "Low Renewable (Before)", 
+                              "Low Renewable (After)", 
+                              "High Renewable (Before)", 
+                              "High Renewable (After)"   
+                            )
+    )
+  )
+
+# 2. Calculate Proportions (Counts and Ratios)
+summary_faceted <- df_plotting %>%
+  group_by(supplier, high_renewable, Time_Period, Combined_Group) %>%
+  count(incentive_simple) %>%
+  mutate(proportion = n / sum(n)) %>%
+  ungroup()
+
+# --- Plotting ---
+ggplot(summary_faceted, 
+       aes(x = Combined_Group, 
+           y = proportion, 
+           fill = factor(incentive_simple))) +
+  geom_col() +
+  facet_wrap(~ supplier, 
+             ncol = 4, 
+             scales = "free_x") +
+  scale_fill_manual(values = named_color_map) +
+  labs(
+    title = "Incentive Composition Before vs. After Treatment by Renewable Group",
+    x = "Plan Type and Time Period",
+    y = "Proportion / Ratio",
+    fill = "Incentive Type"
+  ) +
+  scale_y_continuous(labels = scales::percent) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+    strip.text = element_text(face = "bold")
+  )
+
+```
+
+
+```{r high low plan numbers by supplier}
+# --- 1. Data Preparation (Your provided summary) ---
+summary_n <- df_version1 %>% 
+    mutate(after = Date >= treatment_date) %>% 
+    group_by(supplier, high_renewable, after) %>% 
+    summarise(n = n(), .groups = "drop")
+
+# --- 2. Factor Creation for Plotting ---
+# Convert 'after' and 'high_renewable' to descriptive factors for better labels
+summary_n_plot <- summary_n %>%
+  mutate(
+    # Time Period Factor
+    Time_Period = factor(
+      ifelse(after, "After Treatment", "Before Treatment"),
+      levels = c("Before Treatment", "After Treatment")
+    ),
+    # Renewable Group Factor
+    Renewable_Group = factor(
+      ifelse(high_renewable == 1, "High Renewable", "Low Renewable"),
+      levels = c("Low Renewable", "High Renewable")
+    )
+  )
+
+# --- 3. Plotting Code ---
+ggplot(summary_n_plot, 
+       aes(x = Time_Period, y = n, fill = Renewable_Group)) +
+  
+  # Use geom_bar for the bars (stat="identity" because we are providing 'y')
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7) +
+  
+  # Add the count labels above each bar
+  geom_text(aes(label = n), 
+            position = position_dodge(width = 0.8), 
+            vjust = -0.5, 
+            size = 2) +
+  
+  # Separate the plots by supplier (the outer grouping)
+  facet_wrap(~ supplier, 
+             scales = "free_y", # Allow y-axis to vary based on supplier's counts
+             ncol = 4) +
+  
+  # Customize colors (optional but recommended)
+  scale_fill_manual(values = c("Low Renewable" = "#1f78b4", "High Renewable" = "#33a02c")) +
+  
+  # Formatting and Labels
+  labs(
+    title = "Number of Unique Plans Offered by Supplier and Renewable Group",
+    x = "Time Period Relative to Policy",
+    y = "Number of Plans (N)",
+    fill = "Plan Type"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+```{r plan number dedup}
+#--- 1. Data Preparation (Your provided summary) ---
+df_dedup <- df_version1 %>% 
+  # Create the 'after' variable before removing 'Date'
+  mutate(after = Date >= treatment_date) %>% 
+  # Select variables relevant to the plan type (and exclude time variables)
+  select(-Date, -starts_with("week"), -starts_with("month"), -starts_with("year"), -date_downloaded) %>% 
+  # Deduplicate to count unique plan types
+  distinct()
+
+summary_n <- df_dedup %>% 
+    group_by(supplier, high_renewable, after) %>% 
+    summarise(n = n(), .groups = "drop")
+
+# --- 2. Factor Creation for Plotting ---
+# Convert 'after' and 'high_renewable' to descriptive factors for better labels
+summary_n_plot <- summary_n %>%
+  mutate(
+    # Time Period Factor
+    Time_Period = factor(
+      ifelse(after, "After Treatment", "Before Treatment"),
+      levels = c("Before Treatment", "After Treatment")
+    ),
+    # Renewable Group Factor
+    Renewable_Group = factor(
+      ifelse(high_renewable == 1, "High Renewable", "Low Renewable"),
+      levels = c("Low Renewable", "High Renewable")
+    )
+  )
+
+# --- 3. Plotting Code ---
+ggplot(summary_n_plot, 
+       aes(x = Time_Period, y = n, fill = Renewable_Group)) +
+  
+  # Use geom_bar for the bars (stat="identity" because we are providing 'y')
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7) +
+  
+  # Add the count labels above each bar
+  geom_text(aes(label = n), 
+            position = position_dodge(width = 0.8), 
+            vjust = -0.5, 
+            size = 2) +
+  
+  # Separate the plots by supplier (the outer grouping)
+  facet_wrap(~ supplier, 
+             scales = "free_y", # Allow y-axis to vary based on supplier's counts
+             ncol = 4) +
+  
+  # Customize colors (optional but recommended)
+  scale_fill_manual(values = c("Low Renewable" = "#1f78b4", "High Renewable" = "#33a02c")) +
+  
+  # Formatting and Labels
+  labs(
+    title = "Number of Unique Plans Offered by Supplier and Renewable Group",
+    x = "Time Period Relative to Policy",
+    y = "Number of Plans (N)",
+    fill = "Plan Type"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+```
+
+```{r number of suppliers}
+summary_sup <- df_version1 %>%
+  group_by(week, high_renewable) %>%
+  summarise(n = n_distinct(supplier), .groups = "drop")
+
+ggplot(summary_sup, aes(x = week, y = n, color = factor(high_renewable), group = high_renewable)) +
+  geom_line(linewidth = 1) +  # Add the trend line
+  geom_point(size = 2) +     # Add points for each data point
+  labs(
+    title = "N of Suppliers Over Time by Renewable Group",
+    x = "Week",
+    y = "Count (n)",
+    color = "High Renewable"  # This renames the legend title
+  ) +
+  theme_minimal()
+
+```
+
+
+```{r gift card-supplier}
+table(df_version1$incentive_simple)
+# In short, $25 and $15 gift card incentives disappeared after the policy. 
+# Instead, opt-in and $100 giftcards appeared.
+
+# $25
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card; $25", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card; $25", after==1) %>% count(supplier)
+# 17 -> 0 suppliers 
+
+# $15
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card; $15", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card; $15", after==1) %>% count(supplier)
+# 3 -> 0 suppliers offered $15
+
+# opt-in
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card (opt-in)", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card (opt-in)", after==1) %>% count(supplier)
+# 0 -> 11 suppliers offer opt-in giftcards.
+
+# $100
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card; $100", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card; $100", after==1) %>% count(supplier)
+#0 -> 10 suppliers. $100 gift cards appeared after the policy. 
+
+# $100 Home Depot
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card; $100; Home Depot", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Gift Card; $100; Home Depot", after==1) %>% count(supplier)
+# 6 -> 4 suppliers offered $100 home depot gift cards.
+
+# miles
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Airline miles", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Airline miles", after==1) %>% count(supplier)
+# 12->13 suppliers
+
+# donation
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Charitable donation", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Charitable donation", after==1) %>% count(supplier)
+# 15->13 suppliers
+
+# rebate
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Rebate", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Rebate", after==1) %>% count(supplier)
+# 12->13 suppliers
+
+# Shopping/Dining Rewards
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Shopping/Dining Rewards", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="Shopping/Dining Rewards", after==1) %>% count(supplier)
+# 14->15 suppliers
+
+# None
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="None", after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(incentive_simple=="None", after==1) %>% count(supplier)
+# 21->15 suppliers.
+
+# how many suppliers before / after?
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>% 
+filter(after==1) %>% count(supplier)
+# 22->16 suppliers. reduced.
+```
+
+
+```{r previous incentive}
+df_version1 %<>% arrange(new_id, Date) %>% mutate(old_incen = lag(incentive_simple), after = Date >= treatment_date)
+df_version1 %>% filter(incentive_simple!=old_incen) %>% count(after, old_incen, incentive_simple) %>% print(n=150)
+#     after old_incen                   incentive_simple                n
+#     <lgl> <chr>                       <chr>                       <int>
+#   1 FALSE Airline miles               Charitable donation            24
+#   2 FALSE Airline miles               Gift Card; $25                 36
+#   3 FALSE Airline miles               None                           47
+#   4 FALSE Airline miles               Rebate                          4
+#   5 FALSE Airline miles               Shopping/Dining Rewards        15
+#   6 FALSE Charitable donation         Airline miles                  40
+#   7 FALSE Charitable donation         Gift Card; $25                 61
+#   8 FALSE Charitable donation         None                           69
+#   9 FALSE Charitable donation         Rebate                          5
+#  10 FALSE Charitable donation         Shopping/Dining Rewards         3
+#  11 FALSE Gift Card (opt-in)          Gift Card; $25                  1
+#  12 FALSE Gift Card (opt-in)          None                            1
+#  13 FALSE Gift Card; $100; Home Depot None                            1
+#  14 FALSE Gift Card; $100; Home Depot Rebate                          1
+#  15 FALSE Gift Card; $15              Charitable donation             2
+#  16 FALSE Gift Card; $15              None                            2
+#  17 FALSE Gift Card; $15              Rebate                          1
+#  18 FALSE Gift Card; $200             Gift Card; $25                  4
+#  19 FALSE Gift Card; $200             Rebate                          1
+#  20 FALSE Gift Card; $25              Airline miles                  26
+#  21 FALSE Gift Card; $25              Charitable donation            56
+#  22 FALSE Gift Card; $25              Gift Card; $15                  2
+#  23 FALSE Gift Card; $25              None                          343
+#  24 FALSE Gift Card; $25              Rebate                         27
+#  25 FALSE Gift Card; $25              Shopping/Dining Rewards        41
+#  26 FALSE None                        Airline miles                  41
+#  27 FALSE None                        Charitable donation            69
+#  28 FALSE None                        Gift Card; $15                  3
+#  29 FALSE None                        Gift Card; $25                352
+#  30 FALSE None                        Rebate                         42
+#  31 FALSE None                        Shopping/Dining Rewards       118
+#  32 FALSE Rebate                      Airline miles                   4
+#  33 FALSE Rebate                      Charitable donation             3
+#  34 FALSE Rebate                      Gift Card; $100; Home Depot    15
+#  35 FALSE Rebate                      Gift Card; $25                 28
+#  36 FALSE Rebate                      None                           41
+#  37 FALSE Shopping/Dining Rewards     Airline miles                  13
+#  38 FALSE Shopping/Dining Rewards     Charitable donation            20
+#  39 FALSE Shopping/Dining Rewards     Gift Card; $25                 31
+#  40 FALSE Shopping/Dining Rewards     None                          111
+#  41 FALSE Shopping/Dining Rewards     Rebate                          2
+#  42 TRUE  Airline miles               Charitable donation            96
+#  43 TRUE  Airline miles               Gift Card (opt-in)              9
+#  44 TRUE  Airline miles               Gift Card; $200                 1
+#  45 TRUE  Airline miles               None                          117
+#  46 TRUE  Airline miles               Rebate                         42
+#  47 TRUE  Airline miles               Shopping/Dining Rewards         8
+#  48 TRUE  Charitable donation         Airline miles                  91
+#  49 TRUE  Charitable donation         Gift Card (opt-in)             11
+#  50 TRUE  Charitable donation         Gift Card; $100                 8
+#  51 TRUE  Charitable donation         Gift Card; $100; Home Depot     2
+#  52 TRUE  Charitable donation         Gift Card; $200                 8
+#  53 TRUE  Charitable donation         None                          103
+#  54 TRUE  Charitable donation         Rebate                         64
+#  55 TRUE  Charitable donation         Shopping/Dining Rewards        58
+#  56 TRUE  Gift Card (opt-in)          Airline miles                  25
+#  57 TRUE  Gift Card (opt-in)          Charitable donation             2
+#  58 TRUE  Gift Card (opt-in)          None                           71
+#  59 TRUE  Gift Card (opt-in)          Rebate                         14
+#  60 TRUE  Gift Card (opt-in)          Shopping/Dining Rewards         2
+#  61 TRUE  Gift Card; $100             Charitable donation            11
+#  62 TRUE  Gift Card; $100             Gift Card; $200                31
+#  63 TRUE  Gift Card; $100             None                           18
+#  64 TRUE  Gift Card; $100             Rebate                          9
+#  65 TRUE  Gift Card; $100             Shopping/Dining Rewards         4
+#  66 TRUE  Gift Card; $100; Home Depot Charitable donation             4
+#  67 TRUE  Gift Card; $100; Home Depot Gift Card; $100                 1
+#  68 TRUE  Gift Card; $100; Home Depot Gift Card; $200                 7
+#  69 TRUE  Gift Card; $100; Home Depot None                            2
+#  70 TRUE  Gift Card; $100; Home Depot Rebate                          6
+#  71 TRUE  Gift Card; $200             Charitable donation             6
+#  72 TRUE  Gift Card; $200             Gift Card; $100                32
+#  73 TRUE  Gift Card; $200             None                           11
+#  74 TRUE  Gift Card; $200             Rebate                         16
+#  75 TRUE  Gift Card; $200             Shopping/Dining Rewards         3
+#  76 TRUE  Gift Card; $25              Charitable donation             3
+#  77 TRUE  Gift Card; $25              Gift Card; $100; Home Depot     4
+#  78 TRUE  Gift Card; $25              None                            3
+#  79 TRUE  Gift Card; $25              Rebate                          7
+#  80 TRUE  None                        Airline miles                 110
+#  81 TRUE  None                        Charitable donation           128
+#  82 TRUE  None                        Gift Card (opt-in)             77
+#  83 TRUE  None                        Gift Card; $100                17
+#  84 TRUE  None                        Gift Card; $200                10
+#  85 TRUE  None                        Rebate                        130
+#  86 TRUE  None                        Shopping/Dining Rewards       216
+#  87 TRUE  Rebate                      Airline miles                  43
+#  88 TRUE  Rebate                      Charitable donation            52
+#  89 TRUE  Rebate                      Gift Card (opt-in)             13
+#  90 TRUE  Rebate                      Gift Card; $100                 9
+#  91 TRUE  Rebate                      Gift Card; $100; Home Depot     1
+#  92 TRUE  Rebate                      Gift Card; $200                14
+#  93 TRUE  Rebate                      None                          144
+#  94 TRUE  Rebate                      Shopping/Dining Rewards        21
+#  95 TRUE  Shopping/Dining Rewards     Airline miles                   6
+#  96 TRUE  Shopping/Dining Rewards     Charitable donation            47
+#  97 TRUE  Shopping/Dining Rewards     Gift Card (opt-in)              6
+#  98 TRUE  Shopping/Dining Rewards     Gift Card; $100                 6
+#  99 TRUE  Shopping/Dining Rewards     Gift Card; $200                 2
+# 100 TRUE  Shopping/Dining Rewards     None                          229
+# 101 TRUE  Shopping/Dining Rewards     Rebate                         17
+
+# Before the policy
+# airline miles -> None, $25 gift cards, donation, dhop/dine rewards, rebate
+# donation -> none, $25 gift cards, airline miles, rebate, shop/dine rewards
+# opt-in gift card (2) -> none (1), $25 gift card (1)
+# $100 home depot gift card (2) -> none (1), rebate (1)
+# $15 gift card -> none, donation, rebate
+# $200 gift card -> $25 gift card, rebate
+# $25 gift card -> none, donation, shop/dine rewards, rebate, airline miles, $15 gift cards
+# None -> $25 gift cards, shop/dine rewards, donation, rebate, miles, $15 gift cards
+# Rebate -> None, $25 gift cards, $100 home depot gift card, miles, donation
+# Shop/dine rewards -> None, $25 gift cards, donation, miles, rebate
+# 
+# After the policy
+# airline miles -> None, donation, rebate, opt-in gift cards, shop/dine rewards
+# donation -> None, miles, rebate, shop/dine rewards, opt-in gift cards, $100 gift cards, $200 gift cards, home depot $100 gift card
+# opt-in gift cards -> none, miles, rebate, donation, shop/dine rewards
+# $100 gift cards -> $200 gift card, none, donation, rebate, shop/dine rewards
+# $100 home depot gift cards -> $200 gift card, rebate, donation, none, $100 gift card
+# $200 gift card -> $100 gift cards, rebate, none, donation, shop/dine rewards
+# $25 gift card -> rebate, $100 home depot gift cards, none=donation=shop/dine rewards
+# None -> shop/dine rewards, rebate, donation, miles, opt-in gift card, $100 gift card, $200 gift card
+# rebate -> none, donation, miles, $200 gift card, opt-in gift cards, $100 gift card, $100 home depot gift cards
+# shop/dine -> none, donation, rebate, miles=opt-in gift card = $100 gift card, $200 gift card
+
+# which supplier offer home depot?
+df_version1 %>% mutate(after = Date >= treatment_date) %>%  filter(homedepot==1, after==0) %>% count(supplier)
+df_version1 %>% mutate(after = Date >= treatment_date) %>%  filter(homedepot==1, after==1) %>% count(supplier)
+# 6->4 suppliers.
+
+# Which TDU?
+df_version1 %>% mutate(after = Date >= treatment_date) %>%  filter(homedepot==1, after==0) %>% count(TDU_service_territory)
+df_version1 %>% mutate(after = Date >= treatment_date) %>%  filter(homedepot==1, after==1) %>% count(TDU_service_territory)
+# Before only UI, After Eversource and UI.
+
+# any restrictions on $200 $100 gift cards?
+df_version1 %>% count(additional_incentives)
+# all gift cards are sent after certain periods.
+
+```
+
+
+```{r plan price per giftcard}
+df_before <- df_version1 %>% filter(Date < treatment_date) %>% select(-Date, -week_start, -week, -week_f, -month_start, -month_seq, -month_seq_f, -month_in_year, -month_in_year_f, -month_label, -year_month, -year, -year_f, -date_downloaded) %>% distinct()
+
+model_before <- feols(
+  variable_rate_1 ~
+    high_renewable +
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline + charity + gift_card + giftcard_amount +
+    homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only ,
+  # | supplier,                     # uncomment for supplier FE
+  data  = df_before,
+)
+summary(model_before)
+round_up_3(summary(model_before)$coeftable)
+
+df_after <- df_version1 %>% filter(Date >= treatment_date) %>% select(-Date, -week_start, -week, -week_f, -month_start, -month_seq, -month_seq_f, -month_in_year, -month_in_year_f, -month_label, -year_month, -year, -year_f, -date_downloaded) %>% distinct()
+
+model_after <- feols(
+  variable_rate_1 ~
+    high_renewable +
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline + charity + gift_card + giftcard_amount +
+    homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only ,
+  # | supplier,                     # uncomment for supplier FE
+  data  = df_after,
+)
+summary(model_after)
+round_up_3(summary(model_after)$coeftable)
+
+# high renewable premium didn't exist before the policy.
+# gift card amount increased the plan price before the policy.
+# In contrast, how renewable premium appeared while gift card amount didn't affect the plan price.
+```
+
+```{r high renewable promotion}
+table(df_version1$additional_incentives, useNA = "ifany")
+promotion_list <- c(
+  "CLEARGREENGUARANTEE12:A 100 % green product thats great for you and the environment by providing plans that offer stable pricing. Contract Terms: 12 Months. For more details contact 800-746-4702",
+  "Contact supplier regarding the renewable energy content of this offer.",
+  "Enjoy $100 in digital Home Depot Gift Cards* by enrolling in a 100% renewable energy credits supply plan with a fixed rate for 12 months. Valid for a new residential customers only.",
+  "Enjoy $100 in digital Home Depot Gift Cards* by enrolling in a 100% renewable energy credits supply plan with a fixed rate for 24 months. Valid for a new residential customers only.",
+  "Enjoy $100 in digital Home Depot Gift Cards* by enrolling in a 100% renewable energy credits supply plan with a fixed rate for 24 months. Valid for new residential customers only.",
+  "Enjoy $100 in digital Home Depot Gift Cards* by enrolling in a 100% renewable energy credits supply plan with a fixed rate for 12 months. Valid for new residential customers only."
+)
+
+df_version1 %<>%
+  mutate(
+    promotion = ifelse(additional_incentives %in% promotion_list, 1, 0)
+  )
+table(df_version1$additional_incentives, df_version1$promotion, useNA = "ifany")
+
+df_version1 %>% filter(promotion==1) %>% count(Date)
+# From 2021 01 06 to 2021 09 19
+```

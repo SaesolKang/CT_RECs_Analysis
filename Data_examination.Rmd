@@ -9,8 +9,8 @@ output: html_document
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 # df_version1 <- readRDS("df_trimmed.rds")
-df_version1 <- readRDS("df_version1.rds")
-pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis, skimr, did, DIDmultiplegt, rdrobust, rddtools)
+df_version1 <- readRDS("df_version1_w_recprice.rds")
+pacman::p_load(marginaleffects, dplyr, stringr, readr, purrr, lubridate, scales, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis, skimr, did, DIDmultiplegt, rdrobust, rddtools)
 
 options(max.print = 100000)  # set to 100k
 
@@ -18,12 +18,122 @@ round_up_3 <- function(x) {
   ceiling(x * 1000) / 1000
 }
 treatment_date <- as.Date("2021-09-14")
+russiaukraine_war <- as.Date("2022-02-24")
+
 ```
 
+```{r UI Eversource ratio}
+summary_tdu <- df_version1 %>% 
+  group_by(week_start) %>% 
+  summarise(
+    n = n(), 
+    ratio = mean(TDU_service_territory == "UI"),  # More efficient than sum()/n
+    .groups = "drop"
+  )
+
+ggplot(summary_tdu, aes(x = week_start, y = ratio)) +
+  geom_line() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    x = "Date",
+    y = "Proportion UI",
+    title = "Share of UI in TDU Service Territory Over Time"
+  ) +
+  theme_minimal()
+
+```
+
+```{r contract terms}
+attach(df_version1)
+table(contract_term_1)
+table(incentive_simple)
+df_version1 %<>% mutate(incentive_print = ifelse(homedepot!=1, incentive_simple, "Gift Card; $100"))
+table(df_version1$incentive_print)
+
+# Create a clean bar plot
+ggplot(df_version1, aes(x = incentive_print)) +
+  geom_bar(fill = "steelblue") +
+  labs(
+    title = "Distribution of Incentive Types",
+    x = "Incentive Type",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+incentive_counts <- df_version1 %>%
+  count(incentive_print) %>%
+  mutate(
+    pct = n / sum(n) * 100,
+    label = paste0(round(pct, 1), "%")
+  )
 
 
+# Create a function to assign colors
+assign_colors <- function(incentive_type) {
+  case_when(
+    incentive_type == "None" ~ "grey70",
+    str_detect(incentive_type, "Gift Card") ~ viridis(5)[c(1, 2, 3, 4, 5)][match(incentive_type, 
+      c("Gift Card; $15", "Gift Card; $25", "Gift Card (opt-in)", "Gift Card; $100", "Gift Card; $200"))],
+    incentive_type == "Airline miles" ~ "#ff6361",
+    incentive_type == "Charitable donation" ~ "#bc5090",
+    incentive_type == "Rebate" ~ "#58508d",
+    incentive_type == "Shopping/Dining Rewards" ~ "#ff8c42"
+  )
+}
+
+# Simpler approach with manual gradient
+custom_colors <- c(
+  "None" = "grey70",
+  "Gift Card; $15" = "#440154FF",
+  "Gift Card; $25" = "#3B528BFF",
+  "Gift Card (opt-in)" = "#21908CFF",
+  "Gift Card; $100" = "#5DC863FF",
+  "Gift Card; $200" = "#FDE725FF",
+  "Airline miles" = "#ff6361",
+  "Charitable donation" = "#bc5090",
+  "Rebate" = "#58508d",
+  "Shopping/Dining Rewards" = "#ff8c42"
+)
+
+ggplot(incentive_counts, aes(x = "", y = n, fill = incentive_print)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y", start = 0) +
+  geom_text(aes(label = label), position = position_stack(vjust = 0.5), size = 2.5) +
+  scale_fill_manual(values = custom_colors) +
+  labs(
+    title = "Distribution of Incentive Types",
+    fill = "Incentive Type"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(size = 12),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8),
+    legend.position = "right"
+  )
+
+# for print
+ggplot(incentive_counts, aes(x = "", y = n, fill = incentive_print)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y", start = 0) +
+  geom_text(aes(label = label), position = position_stack(vjust = 0.5), size = 2.5) +
+  scale_fill_manual(values = custom_colors) +
+  labs(
+    title = "",
+    fill = "Incentive Type"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(size = 12),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8),
+    legend.position = "right"
+  )
+```
 
 ```{r count the number of plans per week/month}
+# week duplicated
 summary_n <- df_version1 %>%
   group_by(week, high_renewable) %>%
   summarise(n = n(), .groups = "drop")
@@ -32,6 +142,8 @@ ggplot(summary_n, aes(x = week, y = n, color = factor(high_renewable), group = h
   geom_line(linewidth = 1) +  # Add the trend line
   geom_point(size = 2) +     
   geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+     geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+ 
   labs(
     title = "Count (n) Over Time by Renewable Group",
     x = "Week",
@@ -39,6 +151,29 @@ ggplot(summary_n, aes(x = week, y = n, color = factor(high_renewable), group = h
     color = "High Renewable"  # This renames the legend title
   ) +
   theme_minimal()
+
+# week deduplicated
+summary_n2 <- df_version1 %>%
+  group_by(week, high_renewable) %>%
+  summarise(n = n_distinct(new_id), .groups = "drop")
+
+ggplot(summary_n2, aes(x = week, y = n, color = factor(high_renewable), group = high_renewable)) +
+  geom_line(linewidth = 1) +  
+  geom_point(size = 2) +     
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+  labs(
+    title = "Count (n) Over Time by Renewable Group",
+    x = "Week",
+    y = "Count (n)",
+    color = "High Renewable"
+  ) +
+  scale_color_manual(values = c("0" = "#d73027", "1" = "#1a9850"),
+                     labels = c("0" = "Low Renewable", "1" = "High Renewable")) +
+  theme_minimal()
+
+
+
 
 summary_diff <- df_version1 %>%
   group_by(week, high_renewable) %>%
@@ -1281,4 +1416,902 @@ table(df_version1$additional_incentives, df_version1$promotion, useNA = "ifany")
 
 df_version1 %>% filter(promotion==1) %>% count(Date)
 # From 2021 01 06 to 2021 09 19
+```
+
+```{r Incentive Gift card amount change RD}
+# How many obs have giftcards?
+sum(df_version1$giftcard_amount==0)
+nrow(df_version1)
+```
+
+```{r conversion}
+colnames(df_version1_w_recprice)
+# naturalgas_price
+# monthly_rec_price
+
+# Year-specific heat rates from EIA Table 8.1
+heat_rates <- tibble(
+  year = c(2020, 2021, 2022, 2023),
+  heat_rate_ng = c(7725, 7689, 7740, 7721)
+)
+
+# Energy content of natural gas (constant)
+btu_per_mcf <- 1038000  # Btu per thousand cubic feet
+
+# Merge heat rates with your data
+df_version1_w_recprice <- df_version1_w_recprice %>%
+  left_join(heat_rates, by = "year") %>%
+  mutate(
+    # Year-specific conversion factor
+    conversion_factor = btu_per_mcf / heat_rate_ng / 1000,
+    # Convert natural gas price to $/kWh
+    naturalgas_price_kwh = naturalgas_price * conversion_factor,
+    # Convert REC price from $/MWh to $/kWh for comparison
+    rec_price_kwh = monthly_rec_price / 1000
+  )
+
+summary(df_version1_w_recprice$rec_price_kwh)
+#     Min.  1st Qu.   Median     Mean  3rd Qu.     Max. 
+# 0.001826 0.002370 0.002909 0.003082 0.004016 0.004632 
+summary(df_version1_w_recprice$variable_rate_1)
+ #   Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+ # 0.0180  0.0959  0.1125  0.1206  0.1369  0.2299 
+
+# Plot directly from the data
+ggplot(df_version1_w_recprice, aes(x = month_start)) +
+  geom_line(aes(y = rec_price_kwh, color = "REC Price"), linewidth = 1.2) +
+  geom_point(aes(y = rec_price_kwh, color = "REC Price"), size = 3) +
+  geom_line(aes(y = naturalgas_price_kwh, color = "Natural Gas Price"), linewidth = 1.2) +
+  geom_point(aes(y = naturalgas_price_kwh, color = "Natural Gas Price"), size = 3) +
+  geom_vline(xintercept = as.Date("2021-09-14"), 
+             color = "red", 
+             linetype = "dashed", 
+             linewidth = 1) +
+  scale_color_manual(values = c("REC Price" = "darkgreen", 
+                                 "Natural Gas Price" = "brown")) +
+  labs(
+    x = "Date",
+    y = "Price ($/kWh)",
+    title = "",
+    subtitle = "Red dashed line indicates CT policy implementation (Sept 14, 2021)",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", size = 16),
+    plot.subtitle = element_text(size = 12, color = "gray30"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom"
+  )
+
+# for print
+# Calculate scaling factor for dual axis
+scale_factor <- max(df_version1_w_recprice$naturalgas_price, na.rm = TRUE) / 
+                max(df_version1_w_recprice$monthly_rec_price, na.rm = TRUE)
+
+ggplot(df_version1_w_recprice, aes(x = month_start)) +
+  geom_line(aes(y = monthly_rec_price, color = "REC Price"), linewidth = 1.2) +
+  geom_point(aes(y = monthly_rec_price, color = "REC Price"), size = 3) +
+  geom_line(aes(y = naturalgas_price / scale_factor, color = "Natural Gas Price"), 
+            linewidth = 1.2) +
+  geom_point(aes(y = naturalgas_price / scale_factor, color = "Natural Gas Price"), 
+             size = 3) +
+  geom_vline(xintercept = as.Date("2021-09-14"), 
+             color = "red", 
+             linetype = "dashed", 
+             linewidth = 1) +
+  scale_y_continuous(
+    name = "REC Price ($/MWh)",
+    sec.axis = sec_axis(~.*scale_factor, name = "Natural Gas Price ($/Thousand Cubic Feet)")
+  ) +
+  scale_color_manual(values = c("REC Price" = "darkgreen", 
+                                 "Natural Gas Price" = "brown")) +
+  labs(
+    x = "Date",
+    # title = "Monthly REC and Natural Gas Prices Over Time",
+    # subtitle = "Red dashed line indicates CT policy implementation (Sept 14, 2021)",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", size = 16),
+    plot.subtitle = element_text(size = 12, color = "gray30"),
+    # axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom",  # Changed from "top" to "bottom"
+    axis.title.y.right = element_text(color = "brown"),
+    axis.text.y.right = element_text(color = "brown"),
+    axis.title.y.left = element_text(color = "darkgreen"),
+    axis.text.y.left = element_text(color = "darkgreen")
+  )
+```
+
+```{r summary table - all excl. incentive}
+colnames(df_version1_w_recprice)
+# new_id TDU_service_territory supplier_name contract_term_1 contract_term_2 early_termination_fee percent_renewable rate_type variable_rate_1 variable_rate_2 enroll_online new_customer_only incentive_simple
+attach(df_version1_w_recprice)
+df_version1_w_recprice %<>% filter(rate_type!="Tiered")
+
+# Number of unique plan IDs
+length(unique(df_version1_w_recprice$new_id)) # 2082
+
+# Number of unique suppliers
+length(unique(df_version1_w_recprice$supplier_name)) # 26
+
+# Percentage of rate 2 plans
+# Count unique plans with positive variable_rate_2
+df_version1_w_recprice %>% 
+  filter(variable_rate_2 > 0) %>% 
+  distinct(new_id) %>% 
+  nrow()
+# 313
+313/2082
+prop.table(table(df_version1_w_recprice$variable_rate_2)) * 100 # 10.53
+#        0   0.0901 
+# 89.46506 10.53494 
+prop.table(table(df_version1_w_recprice$contract_term_2)) * 100 # 32
+#        0       32 
+# 89.46506 10.53494 
+
+# Min, median, max, and SD for variable_rate_1
+summary_stats <- data.frame(
+  Min = min(df_version1_w_recprice$variable_rate_1, na.rm = TRUE),
+  Median = median(df_version1_w_recprice$variable_rate_1, na.rm = TRUE),
+  Max = max(df_version1_w_recprice$variable_rate_1, na.rm = TRUE),
+  SD = sd(df_version1_w_recprice$variable_rate_1, na.rm = TRUE)
+)
+summary_stats
+# Min   Median  Max       SD
+# 0.018	0.1125	0.2299	0.03122745	
+
+# Ratio of enroll_online
+prop.table(table(df_version1_w_recprice$enroll_online)) * 100
+#   False    True 
+# 67.2478 32.7522 
+
+# Ratio of new_customer_only
+prop.table(table(df_version1_w_recprice$new_customer_only)) * 100
+#    False     True 
+# 61.51095 38.48905 
+
+# Percentage of each TDU service territory
+prop.table(table(df_version1_w_recprice$TDU_service_territory)) * 100
+# Eversource         UI 
+#   13.66413   86.33587 
+
+# Ratio of each contract term
+prop.table(table(df_version1_w_recprice$contract_term_1)) * 100
+summary(df_version1_w_recprice$contract_term_1)
+  # Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+  #     4      12      12      17      24      36 
+
+# Ratio of early termination fees
+prop.table(table(df_version1_w_recprice$early_termination_fee)) * 100
+#         0        45        50 
+# 79.968211  2.259971 17.771817 
+
+
+
+# Visualization
+
+# Ratio of percent renewable
+prop.table(table(df_version1_w_recprice$percent_renewable)) * 100
+ #        0.3       0.305        0.31        0.32        0.33           1 
+ # 1.58446332 41.89142204  0.10430636  0.04470273 24.48716038 31.88794516 
+table(df_version1_w_recprice$percent_renewable)
+  # 0.3 0.305  0.31  0.32  0.33     1 
+  # 319  8434    21     9  4930  6420 
+
+# Prepare data for renewable content only
+renewable_data <- data.frame(
+  Category = names(prop.table(table(df_version1_w_recprice$percent_renewable))),
+  Percentage = as.numeric(prop.table(table(df_version1_w_recprice$percent_renewable)) * 100)
+)
+
+# Convert category to more readable format
+renewable_data <- renewable_data %>%
+  mutate(Category_label = paste0(as.numeric(Category) * 100, "%"))
+
+# Create pie chart
+ggplot(renewable_data, aes(x = "", y = Percentage, fill = Category_label)) +
+  geom_bar(stat = "identity", width = 1) +
+  geom_text(aes(label = paste0(round(Percentage, 1), "%")),
+            position = position_stack(vjust = 0.5),
+            size = 4,
+            color = "black",
+            fontface = "bold") +
+  coord_polar("y", start = 0) +
+  scale_fill_viridis(discrete = TRUE, name = "Renewable Content") +
+  labs(
+    title = "Distribution of Renewable Energy Content"
+  ) +
+  theme_void(base_size = 13) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    legend.position = "right"
+  )
+
+# For print
+# Create pie chart with conditional text color
+ggplot(renewable_data, aes(x = "", y = Percentage, fill = Category_label)) +
+  geom_bar(stat = "identity", width = 1) +
+  geom_text(aes(label = paste0(round(Percentage, 1), "%"),
+                color = Category_label),
+            position = position_stack(vjust = 0.5),
+            size = 6,
+            fontface = "bold") +
+  coord_polar("y", start = 0) +
+  scale_fill_viridis(discrete = TRUE, name = "REC Content", option = "viridis") +
+  scale_color_manual(
+    values = c("30%" = "white", "30.5%" = "white", "31%" = "white", 
+               "32%" = "white", "33%" = "black", "100%" = "white"),
+    guide = "none"
+  ) +
+  labs(
+    title = ""
+  ) +
+  theme_void(base_size = 16) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    legend.position = "right",
+    legend.text = element_text(size = 14),
+    legend.title = element_text(size = 14, face = "bold")
+  )
+```
+
+```{r summary incentive simple}
+df_rdid %<>% mutate(incentive_print = ifelse(homedepot!=1, incentive_simple, "Gift Card; $100")) 
+df_post <- df_rdid %>% filter(week_c>=0)
+df_pre <- df_rdid %>% filter(week_c<0)
+# Compute proportions
+prop_pre <- prop.table(table(df_pre$incentive_print)) * 100
+prop_post <- prop.table(table(df_post$incentive_print)) * 100
+
+# Display proportions
+cat("\n--- Pre-period Incentive Composition ---\n")
+print(round(prop_pre, 2))
+
+cat("\n--- Post-period Incentive Composition ---\n")
+print(round(prop_post, 2))
+
+# Get all unique incentive types
+all_incentives <- union(names(prop_pre), names(prop_post))
+
+# Create vectors with 0 for missing categories
+pre_vec <- numeric(length(all_incentives))
+post_vec <- numeric(length(all_incentives))
+names(pre_vec) <- all_incentives
+names(post_vec) <- all_incentives
+
+# Fill in the values
+pre_vec[names(prop_pre)] <- prop_pre
+post_vec[names(prop_post)] <- prop_post
+
+# Create comparison dataframe
+incentive_comp <- data.frame(
+  incentive = all_incentives,
+  pre = as.numeric(pre_vec),
+  post = as.numeric(post_vec)
+)
+
+# Reshape for plotting
+incentive_comp_long <- incentive_comp %>%
+  pivot_longer(cols = c(pre, post), 
+               names_to = "period", 
+               values_to = "percentage")
+
+# Create bar plot
+ggplot(incentive_comp_long, aes(x = reorder(incentive, -percentage), y = percentage, fill = period)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(title = "Incentive Composition: Pre vs Post",
+       x = "Incentive Type",
+       y = "Percentage (%)",
+       fill = "Period") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  scale_fill_manual(values = c("pre" = "steelblue", "post" = "coral"))
+
+# Print the comparison table
+cat("\n--- Incentive Composition Comparison ---\n")
+print(incentive_comp %>% arrange(desc(pre + post)))
+
+# Create bar plot
+ggplot(incentive_comp_long, aes(x = incentive, y = percentage, fill = period)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(title = "Incentive Composition: Pre vs Post",
+       x = "Incentive Type",
+       y = "Percentage (%)",
+       fill = "Period") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Alternative: Side-by-side grouped summaries by high_renewable
+summary_pre_inc <- df_pre %>% 
+  group_by(high_renewable, incentive_print) %>% 
+  summarise(count = n(), .groups = "drop") %>%
+  group_by(high_renewable) %>%
+  mutate(percentage = count / sum(count) * 100)
+
+summary_post_inc <- df_post %>% 
+  group_by(high_renewable, incentive_print) %>% 
+  summarise(count = n(), .groups = "drop") %>%
+  group_by(high_renewable) %>%
+  mutate(percentage = count / sum(count) * 100)
+
+cat("\n--- Pre-period by High Renewable ---\n")
+print(summary_pre_inc)
+
+cat("\n--- Post-period by High Renewable ---\n")
+print(summary_post_inc)
+
+# Get all unique combinations of high_renewable and incentive_simple
+all_combinations <- expand.grid(
+  high_renewable = unique(c(df_pre$high_renewable, df_post$high_renewable)),
+  incentive_print = unique(c(df_pre$incentive_print, df_post$incentive_print)),
+  stringsAsFactors = FALSE
+)
+
+# Pre-period with all combinations
+summary_pre_inc <- df_pre %>% 
+  group_by(high_renewable, incentive_print) %>% 
+  summarise(count = n(), .groups = "drop") %>%
+  right_join(all_combinations, by = c("high_renewable", "incentive_print")) %>%
+  replace_na(list(count = 0)) %>%
+  group_by(high_renewable) %>%
+  mutate(percentage = count / sum(count) * 100) %>%
+  ungroup()
+
+# Post-period with all combinations
+summary_post_inc <- df_post %>% 
+  group_by(high_renewable, incentive_print) %>% 
+  summarise(count = n(), .groups = "drop") %>%
+  right_join(all_combinations, by = c("high_renewable", "incentive_print")) %>%
+  replace_na(list(count = 0)) %>%
+  group_by(high_renewable) %>%
+  mutate(percentage = count / sum(count) * 100) %>%
+  ungroup()
+
+# Combine and plot
+summary_combined <- bind_rows(
+  summary_pre_inc %>% mutate(period = "Pre"),
+  summary_post_inc %>% mutate(period = "Post")
+) %>%
+  mutate(period = factor(period, levels = c("Pre", "Post")))
+
+ggplot(summary_combined, aes(x = incentive_print, y = percentage, fill = period)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  facet_wrap(~ high_renewable, labeller = label_both) +
+  labs(title = "Incentive Composition by High Renewable Status",
+       x = "Incentive Type",
+       y = "Percentage (%)",
+       fill = "Period") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  scale_fill_manual(values = c("Pre" = "lightblue", "Post" = "navy"))
+
+# for print
+ggplot(summary_combined, aes(x = incentive_print, y = percentage, fill = period)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  facet_wrap(~ high_renewable, 
+             labeller = labeller(high_renewable = c("0" = "Standard Products", 
+                                                     "1" = "100% REC products"))) +
+  labs(title = "",
+       x = "Incentive Type",
+       y = "Percentage (%)",
+       fill = "Period") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  scale_fill_manual(values = c("Pre" = "lightblue", "Post" = "navy"))
+```
+
+```{r supplier examination}
+df_trimmed <-  df_version1 %>% filter(contract_term_1 %in% c(6, 12, 24))
+
+# trend of contract term lengths
+summary_plan <- df_trimmed %>% group_by(week) %>% count(contract_term_1)
+
+ggplot(summary_plan, aes(x = week, y = n, color = factor(contract_term_1))) +
+  geom_line() +
+  labs(
+    x = "Week",
+    y = "Count",
+    color = "Contract Term",
+    title = "Contract Term Distribution Over Time"
+  ) +
+    geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+    geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+  theme_minimal()
+
+# Count unique suppliers per week for each contract term
+summary_plan2 <- df_trimmed %>% 
+  group_by(week, contract_term_1) %>% 
+  summarise(n_suppliers = n_distinct(supplier), .groups = "drop")
+
+# Plot with separate lines for each contract term
+ggplot(summary_plan2, aes(x = week, y = n_suppliers, color = factor(contract_term_1))) +
+  geom_line() +
+  geom_point(size = 0.5) +
+  labs(
+    x = "Week",
+    y = "Number of Suppliers",
+    color = "Contract Term (months)",
+    title = "Number of Suppliers by Contract Term Over Time"
+  ) +
+      geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+    geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+
+  theme_minimal()
+
+# N of suppliers over time
+summary_supp <- df_trimmed %>% 
+  group_by(week) %>% 
+  summarise(n_suppliers = n_distinct(supplier), .groups = "drop")
+
+ggplot(summary_supp, aes(x = week, y = n_suppliers)) +
+  geom_line() +
+  geom_point(size = 0.5) +
+  labs(
+    x = "Week",
+    y = "Number of Suppliers",
+    title = "Number of Suppliers Over Time"
+  ) +
+    geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+    geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+
+  theme_minimal()
+
+# For each supplier
+summary_supplier <- df_trimmed %>% group_by(supplier, week, contract_term_1) %>% summarise(n_length = n_distinct(new_id), .groups = "drop")
+
+# Plot with contract term as color and facet by supplier
+ggplot(summary_supplier %>% filter(contract_term_1==24), aes(x = week, y = n_length, color = factor(contract_term_1))) +
+  geom_line() +
+  geom_point(size = 0.5) +
+  facet_wrap(~supplier, scales = "free_y") +
+  scale_y_continuous(breaks = function(x) seq(0, ceiling(max(x)), by = 1)) +
+  labs(
+    x = "Week",
+    y = "Number of Contracts",
+    color = "Contract Term (months)",
+    title = "Contract Distribution by Supplier Over Time"
+  ) +
+  theme_minimal() +
+    geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+    geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+
+  theme(strip.text = element_text(size = 8))
+```
+
+```{r number of days advertised}
+# reconstruct new_id
+df_version1 %<>%
+  mutate(new_id2 = as.integer(factor(paste(TDU_service_territory, supplier_name, plan_id,
+                                           variable_rate_1, contract_2, incentive_simple, contract_term_1, early_termination_bin, new_customer_only,
+                                           sep = "_"))))
+summary(df_version1$new_id)
+summary(df_version1$new_id2)
+
+# Check posting gaps for individual plans
+plan_gaps <- df_version1 %>%
+  group_by(new_id2) %>%
+  arrange(Date) %>%
+  summarise(
+    n_posted = n(),
+    duration_days = as.numeric(max(Date) - min(Date)) + 1,
+    gap_days = duration_days - n_posted,
+    pct_coverage = n_posted / duration_days
+  )
+summary(plan_gaps$pct_coverage)
+summary_weight <- df_version1 %>% group_by(new_id2) %>% 
+  summarise(
+    n_posted = n_distinct(Date),
+    first_date = min(Date),
+    last_date = max(Date)
+    )
+summary(summary_weight$n_posted)
+
+# Join 
+df_version1 %<>% left_join(summary_weight, by="new_id2")
+df_filtered<- df_version1 %>% filter(first_date!="2021-01-06")
+
+summary_weight <- summary_weight %>%
+  mutate(
+    duration_days = as.numeric(last_date - first_date) + 1,
+    straddles_treatment = first_date < treatment_date & last_date >= treatment_date
+  )
+
+# Check duration statistics
+summary(summary_weight$duration_days)
+
+# How many plans straddle treatment?
+table(summary_weight$straddles_treatment)
+
+# Mean duration by straddling status
+summary_weight %>%
+  group_by(straddles_treatment) %>%
+  summarise(mean_duration = mean(duration_days),
+            median_duration = median(duration_days))
+
+```
+
+```{r incentive substitution}
+# Add None to the model
+df_inc <- df_version1 %>% mutate(post_treatment=if_else(Date>=treatment_date, 1, 0)) %>% filter(week < 85) %>% filter(first_date!="2021-01-06")
+table(df_inc$post, df_inc$incentive_simple)
+# Create indicator for plans with no incentives
+df_inc <- df_inc %>%
+  mutate(
+    no_incentive = if_else(incentive_simple == "None", 1, 0)
+  )
+
+# Basic DID with incentive interactions
+model_substitution <- fepois(
+  n_posted ~ 
+    # Main effects
+    high_renewable + post_treatment +
+    airline + charity + gift_card + giftcard_amount + rebate + shop_dine +
+    
+    # DID: Do high_renewable plans respond differently post-treatment?
+    high_renewable:post_treatment +
+    
+    # KEY: Substitution effects - do incentives work differently for renewable plans?
+    high_renewable:airline + high_renewable:charity + 
+    high_renewable:gift_card + high_renewable:giftcard_amount +  # ADD THIS
+    high_renewable:rebate + high_renewable:shop_dine +
+    
+    # TRIPLE INTERACTION: Did substitution patterns change differentially post-treatment?
+    high_renewable:post_treatment:airline +
+    high_renewable:post_treatment:charity +
+    high_renewable:post_treatment:gift_card +
+    high_renewable:post_treatment:giftcard_amount +  # ADD THIS - KEY COEFFICIENT
+    high_renewable:post_treatment:rebate +
+    high_renewable:post_treatment:shop_dine +
+    
+    # Other controls
+    high_renewable:rec_price_kwh + naturalgas_price_kwh + contract_term_1 +
+    early_termination_bin + load_factor 
+    + i(TDU_service_territory, ref = "Eversource") 
+    + contract_2 + early_termination_bin + i(eligibility_restriction, ref = "No") 
+    + new_customer_only
+
+    
+    # Fixed effects
+    | supplier + season + year,
+  
+  data = df_inc,
+  cluster = ~new_id2
+)
+
+summary(model_substitution)
+round_up_3(summary(model_substitution)$coeftable)
+
+# Interpretation of triple interactions:
+# high_renewable:post_treatment:gift_card = 
+# "Did the effect of gift_card on demand change differentially 
+#  for renewable plans after the treatment, relative to non-renewable plans?"
+
+# Extract coefficients
+coefs <- coef(model_substitution)
+
+# Marginal effect of giftcard_amount for each group:
+# ME = β_giftcard_amount + β_high_ren:giftcard * high_ren + β_high_ren:post:giftcard * high_ren * post
+
+me_nonren_pre <- coefs["giftcard_amount"]
+# = -0.001
+
+me_nonren_post <- coefs["giftcard_amount"]
+# = -0.001 (same as pre for non-renewable)
+
+me_ren_pre <- coefs["giftcard_amount"] + 
+              coefs["high_renewable:giftcard_amount"]
+# = -0.001 + (-0.009) = -0.010
+
+me_ren_post <- coefs["giftcard_amount"] + 
+               coefs["high_renewable:giftcard_amount"] +
+               coefs["high_renewable:post_treatment:giftcard_amount"]
+# = -0.001 + (-0.009) + 0.021 = 0.011
+
+# Create summary table
+marginal_effects <- data.frame(
+  Group = c("Non-Renewable Pre", "Non-Renewable Post", 
+            "Renewable Pre", "Renewable Post"),
+  Marginal_Effect = c(me_nonren_pre, me_nonren_post, me_ren_pre, me_ren_post),
+  Interpretation = c(
+    "Baseline: slight negative effect",
+    "No change from pre for non-renewable",
+    "Stronger negative effect pre-treatment",
+    "Switched to positive post-treatment!"
+  )
+)
+
+print(marginal_effects)
+
+# Calculate the DID effect
+did_giftcard <- me_ren_post - me_ren_pre - (me_nonren_post - me_nonren_pre)
+cat("\nDID effect of giftcard_amount:", did_giftcard, "\n")
+# This should equal the triple interaction coefficient: 0.021
+
+print(mfx_giftcard)
+
+marginal_effects_df <- data.frame(
+  Group = factor(c("Non-Ren\nPre", "Non-Ren\nPost", "Ren\nPre", "Ren\nPost"),
+                 levels = c("Non-Ren\nPre", "Non-Ren\nPost", "Ren\nPre", "Ren\nPost")),
+  ME = c(-0.001, -0.001, -0.010, 0.011),
+  high_renewable = c(0, 0, 1, 1),
+  post_treatment = c(0, 1, 0, 1)
+)
+
+ggplot(marginal_effects_df, aes(x = Group, y = ME, fill = factor(high_renewable))) +
+  geom_col(width = 0.7) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  geom_text(aes(label = round(ME, 3)), vjust = -0.5, size = 4) +
+  scale_fill_manual(
+    values = c("0" = "steelblue", "1" = "forestgreen"),
+    labels = c("Non-Renewable", "Renewable"),
+    name = ""
+  ) +
+  labs(
+    x = "",
+    y = "Marginal Effect of $1 Gift Card Amount\non Log(Days Posted)",
+    title = "Gift Card Amount Effectiveness Reversed for Renewable Plans Post-Treatment",
+    subtitle = "Coefficient interpretation: change in log(days posted) per $1 increase in gift card"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "bottom")
+
+
+```
+
+```{r pariwise incnetive substitution}
+table(df_inc$incentive_simple, df_inc$post)
+
+# Create interaction between incentive pairs WITH giftcard_amount
+# Create indicator for plans with no incentives
+df_inc <- df_inc %>%
+  mutate(
+    no_incentive = if_else(
+      airline == 0 & charity == 0 & gift_card == 0 & 
+      rebate == 0 & shop_dine == 0 & giftcard_amount == 0,
+      1, 0
+    )
+    # Or if you have the variable already:
+    # no_incentive = if_else(incentive_simple == "None", 1, 0)
+  )
+
+# model
+model_pairwise <- fepois(
+  n_posted ~ 
+    # Individual incentive effects (relative to no_incentive baseline)
+    airline + charity + gift_card + giftcard_amount + rebate + shop_dine +
+    
+    # Two-way interactions with high_renewable
+    high_renewable:airline + high_renewable:charity + 
+    high_renewable:gift_card + high_renewable:giftcard_amount +
+    high_renewable:rebate + high_renewable:shop_dine +
+    
+    # Two-way interactions with post_treatment
+    post_treatment:airline + post_treatment:charity +
+    post_treatment:gift_card + post_treatment:giftcard_amount +
+    post_treatment:rebate + post_treatment:shop_dine +
+    
+    # Triple interactions (DiD for each incentive type)
+    # NOTE: high_renewable:post_treatment captures DiD for no_incentive baseline
+    high_renewable:post_treatment +  # DiD for no_incentive (baseline)
+    high_renewable:post_treatment:airline +
+    high_renewable:post_treatment:charity +
+    high_renewable:post_treatment:gift_card +
+    high_renewable:post_treatment:giftcard_amount +
+    high_renewable:post_treatment:rebate +
+    high_renewable:post_treatment:shop_dine +
+    
+    # Controls
+    high_renewable:rec_price_kwh + naturalgas_price_kwh + 
+    i(TDU_service_territory, ref = "Eversource") +
+    new_customer_only |
+    
+    supplier + season + year,
+  
+  data = df_inc,
+  cluster = ~new_id
+)
+
+
+summary(model_pairwise)
+round_up_3(summary(model_pairwise)$coeftable)
+
+# Test the key hypothesis
+linearHypothesis(model_pairwise,
+                 "high_renewable:post_treatment:no_incentive = 0")
+
+# Marginal effect of giftcard_amount when airline = 0 vs 1
+mfx_airline <- slopes(
+  model_pairwise,
+  variables = "giftcard_amount",
+  by = c("airline", "high_renewable", "post_treatment")
+)
+
+# Plot
+mfx_airline %>%
+  mutate(
+    group = paste0(
+      ifelse(high_renewable == 1, "Renewable", "Non-Ren"), ", ",
+      ifelse(post_treatment == 1, "Post", "Pre"), ", ",
+      ifelse(airline == 1, "w/ Airline", "No Airline")
+    )
+  ) %>%
+  ggplot(aes(x = group, y = estimate, color = factor(airline))) +
+  geom_point(size = 3, position = position_dodge(width = 0.5)) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high), 
+                width = 0.2, position = position_dodge(width = 0.5)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(
+    x = "",
+    y = "Marginal Effect of Gift Card Amount",
+    title = "Does Airline Presence Affect Gift Card Amount Effectiveness?",
+    color = "Airline Offered"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+```
+
+```{r substitution check}
+# If you have panel data with the same plan over time
+df_inc <- df_inc %>%
+  arrange(plan_id, Date) %>%
+  group_by(plan_id) %>%
+  mutate(
+    # Track changes in incentive status
+    had_no_incentive_pre = if_else(
+      post_treatment == 0,
+      max(no_incentive, na.rm = TRUE),
+      NA_real_
+    ),
+    has_incentive_post = if_else(
+      post_treatment == 1,
+      max(1 - no_incentive, na.rm = TRUE),
+      NA_real_
+    )
+  ) %>%
+  ungroup() %>%
+  group_by(plan_id) %>%
+  fill(had_no_incentive_pre, .direction = "down") %>%
+  fill(has_incentive_post, .direction = "up") %>%
+  ungroup() %>%
+  mutate(
+    # Transition: started with no incentive, then added one
+    transition_to_incentive = if_else(
+      had_no_incentive_pre == 1 & has_incentive_post == 1 & post_treatment == 1,
+      1, 0
+    )
+  )
+
+# Test if renewable plans are more likely to transition
+transition_model <- feglm(
+  transition_to_incentive ~ high_renewable + 
+    rec_price_kwh + naturalgas_price_kwh +
+    contract_term_1 + early_termination_bin 
+    | supplier + season,
+  family = binomial(link = "logit"),
+  data = df_inc %>% filter(post_treatment == 1),
+  cluster = ~new_id
+)
+summary(transition_model)
+round_up_3(summary(transition_model)$coeftable)
+
+
+library(nnet)
+
+# Prepare data for multinomial logit
+df_incentive_choice <- df_inc %>%
+  mutate(
+    incentive_choice = case_when(
+      no_incentive == 1 ~ "None",
+      gift_card == 1 & giftcard_amount > 0 ~ "GiftCard_High",
+      gift_card == 1 & giftcard_amount == 0 ~ "GiftCard_Low",
+      airline == 1 ~ "Airline",
+      charity == 1 ~ "Charity",
+      rebate == 1 ~ "Rebate",
+      shop_dine == 1 ~ "ShopDine",
+      TRUE ~ "Multiple"
+    ),
+    incentive_choice = factor(incentive_choice, 
+                              levels = c("None", "GiftCard_Low", "GiftCard_High",
+                                       "Airline", "Charity", "Rebate", 
+                                       "ShopDine", "Multiple"))
+  )
+
+# Multinomial logit with "None" as reference
+multinom_model <- multinom(
+  incentive_choice ~ 
+    high_renewable * post_treatment +
+    rec_price_kwh + naturalgas_price_kwh +
+    contract_term_1 + early_termination_bin +
+    supplier + season,
+  data = df_incentive_choice
+)
+
+# Examine coefficients
+summary(multinom_model)
+round_up_3(summary(multinom_model)$coeftable)
+
+# Predicted probabilities
+pred_probs <- predict(multinom_model, type = "probs")
+```
+
+```{r lpm}
+# Create complete plan-day panel
+df_daily_complete <- df_version1 %>%
+  group_by(new_id) %>%
+  # Expand to all days between first and last posting
+  summarise(
+    first_date = min(Date),
+    last_date = max(Date),
+    # Keep time-invariant plan characteristics only
+    across(c(supplier, high_renewable, TDU_service_territory), first),
+    .groups = 'drop'
+  ) %>%
+  mutate(date_seq = map2(first_date, last_date, seq, by = "day")) %>%
+  unnest(date_seq) %>%
+  # Merge back the daily-varying incentives and posted status
+  left_join(
+    df_version1 %>% 
+      select(new_id, Date, airline, charity, gift_card, giftcard_amount, 
+             rebate, shop_dine, contract_term_1, load_factor, contract_2, 
+             eligibility_restriction, new_customer_only),
+    by = c("new_id", "date_seq" = "Date")
+  ) %>%
+  mutate(posted = if_else(!is.na(airline), 1, 0)) %>%
+  group_by(new_id) %>%
+  arrange(date_seq) %>%
+  fill(airline, charity, gift_card, giftcard_amount, rebate, shop_dine,
+       contract_term_1, load_factor, contract_2, 
+       eligibility_restriction, new_customer_only, 
+       .direction = "down") %>%  # Forward fill only
+  ungroup() %>%
+  mutate(post_treatment = as.integer(date_seq >= treatment_date)) %>%
+  # Add year-month for joining monthly data
+  mutate(year_month = floor_date(date_seq, "month")) %>%
+  # Join monthly price data
+  left_join(
+    df_version1 %>%
+      mutate(year_month = floor_date(Date, "month")) %>%
+      select(year_month, rec_price_kwh, naturalgas_price_kwh, season, year) %>%
+      distinct(),
+    by = "year_month"
+  ) %>% 
+  filter(year_month < as.Date("2022-08-01"))
+
+# Model: Binary outcome with plan and date FE
+model_daily <- feols(
+  posted ~ 
+    high_renewable:post_treatment +
+    high_renewable:post_treatment:airline +
+    high_renewable:post_treatment:charity +
+    high_renewable:post_treatment:gift_card +
+    high_renewable:post_treatment:giftcard_amount +
+    high_renewable:post_treatment:rebate +
+    high_renewable:post_treatment:shop_dine +
+    
+    # Two-way interactions (if enough variation)
+    high_renewable:airline + high_renewable:charity + 
+    high_renewable:gift_card + 
+    high_renewable:giftcard_amount +
+    high_renewable:rebate + high_renewable:shop_dine +
+    
+    # Controls
+    high_renewable:rec_price_kwh |
+    
+    # Fixed effects
+    supplier + year + season ,  # Plan FE + Date FE
+  
+  data = df_daily_complete,
+  cluster = ~supplier
+)
+
+
+summary(model_daily)
+round_up_3(summary(model_daily)$coeftable)
+
 ```

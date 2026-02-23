@@ -432,7 +432,7 @@ model_fe <- feols(
   variable_rate_1 ~
     i(TDU_service_territory, ref = "Eversource") +
     demean_contract_term_1 + contract_2 +
-    early_termination_fee +
+    early_termination_bin +
     i(incentive_simple, ref = "None") + 
     i(eligibility_restriction, ref = "No") +
     load_factor +

@@ -7,19 +7,134 @@ output: html_document
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
-
 df_version1 <- readRDS("df_version1_w_recprice.rds")
-pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis, skimr, did, DIDmultiplegt, rdrobust, rddtools)
-
+pacman::p_load(dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, msm, skimr, lintr, forcats, RColorBrewer, scales, viridis, skimr, did, DIDmultiplegt, rdrobust, rddtools)
+# saveRDS(df_version1_w_recprice, "df_version1_w_recprice.rds")
 options(max.print = 100000)  # set to 100k
 options(scipen = 999)
 round_up_3 <- function(x) {
   ceiling(x * 1000) / 1000
 }
 treatment_date <- as.Date("2021-09-14")
+russiaukraine_war <- as.Date("2022-02-24")
+df_version1 %>%
+  filter(Date == russiaukraine_war) %>%
+  distinct(week) # week 60
+```
+
+```{r import natural gas price}
+naturalgas_price <- readxl::read_excel("natural_gas_prices.xls") %>% rename(naturalgas_price = price)
+naturalgas_price <- naturalgas_price %>%
+  mutate(date = floor_date(as.Date(date), unit = "month")) %>% 
+  arrange(date) %>% 
+  mutate(lag_naturalgas = lag(naturalgas_price))
+table(df_version1$month_start)
+table(naturalgas_price$date)
+df_version1 <- left_join(df_version1, naturalgas_price, by=c("month_start"="date"))
+sum(is.na(df_version1$lag_naturalgas))
+sum(is.na(df_version1$naturalgas_price))
+
+# 1) Monthly series: natural gas + REC
+summary_ngrec <- df_version1 %>%
+  group_by(month_start) %>%
+  summarise(
+    natural_gas = first(naturalgas_price),
+    rec         = first(monthly_rec_price),
+    .groups = "drop"
+  )
+
+# 2) Monthly average price by high_renewable, then widen
+summary_highlowrec <- df_version1 %>%
+  group_by(month_start, high_renewable) %>%
+  summarise(avg_price = mean(variable_rate_1, na.rm = TRUE), .groups = "drop") %>%
+  mutate(high_renewable = if_else(high_renewable == 1, "high", "low")) %>%
+  pivot_wider(
+    names_from  = high_renewable,
+    values_from = avg_price,
+    names_prefix = "avg_price_"
+  )
+
+# 3) Merge by month_start (SAFE)
+summary_all <- summary_ngrec %>%
+  left_join(summary_highlowrec, by = "month_start")
+
+# Plot only natural gas and REC
+ggplot(summary_ngrec, aes(x = month_start)) +
+  geom_line(aes(y = natural_gas, color = "Natural Gas"), linewidth = 1) +
+  geom_line(aes(y = rec, color = "REC"), linewidth = 1) +
+  geom_vline(
+    xintercept = as.Date("2021-09-01"),
+    color = "red",
+    linetype = "dashed",
+    linewidth = 1
+  ) +
+  scale_color_manual(
+    values = c("Natural Gas" = "steelblue", "REC" = "darkgreen")
+  ) +
+  labs(
+    x = NULL,
+    y = "Price",
+    color = NULL,
+    title = "Monthly Natural Gas and REC Prices"
+  ) +
+  theme_minimal()
+
+# plot all four
+ggplot(summary_all, aes(x = month_start)) +
+  geom_line(aes(y = natural_gas, color = "Natural Gas"), linewidth = 1) +
+  geom_line(aes(y = rec,         color = "REC"),         linewidth = 1) +
+  geom_line(aes(y = avg_price_high, color = "Avg price (high renewable)"), linewidth = 1) +
+  geom_line(aes(y = avg_price_low,  color = "Avg price (low renewable)"),  linewidth = 1) +
+  geom_vline(
+    xintercept = as.Date("2021-09-01"),
+    color = "red",
+    linetype = "dashed",
+    linewidth = 1
+  ) +
+    geom_vline(xintercept = as.Date("2022-02-01"), color = "purple", linetype = "dashed", linewidth = 1) +
+  scale_color_manual(values = c(
+    "Natural Gas" = "steelblue",
+    "REC" = "darkgreen",
+    "Avg price (high renewable)" = "purple",
+    "Avg price (low renewable)"  = "grey40"
+  )) +
+  labs(
+    x = NULL,
+    y = "Price",
+    color = NULL,
+    title = "Monthly Prices: Natural Gas, REC, and Avg Retail Price (High vs Low Renewable)"
+  ) +
+  theme_minimal()
+
+plot_df <- summary_all %>%
+  arrange(month_start) %>%
+  transmute(
+    month_start,
+    `Natural Gas` = natural_gas,
+    `REC` = rec,
+    `Avg price (high renewable)` = avg_price_high,
+    `Avg price (low renewable)`  = avg_price_low
+  ) %>%
+  pivot_longer(-month_start, names_to = "series", values_to = "value") %>%
+  group_by(series) %>%
+  mutate(index = 100 * value / first(value)) %>%
+  ungroup()
+
+ggplot(plot_df, aes(month_start, index, color = series)) +
+  geom_line(linewidth = 1) +
+  geom_vline(xintercept = as.Date("2021-09-01"),
+             color = "red", linetype = "dashed", linewidth = 1) +
+    geom_vline(xintercept = as.Date("2022-02-01"), color = "purple", linetype = "dashed", linewidth = 1) +
+  labs(x = NULL, y = "Index (first month = 100)", color = NULL,
+       title = "Monthly Price Trajectories (Indexed)") +
+  theme_minimal()
+
+df_version1 %>% count(contract_term_1) %>% arrange(desc(n)) %>% print(n=30)
 ```
 
 ```{r RD Version 1}
+# df_version1_w_recprice %<>% mutate(early_termination_bin = ifelse(early_termination_fee>0, 1, 0)) 
+# table(df_version1_w_recprice$early_termination_fee, df_version1_w_recprice$early_termination_bin)
 # regress price on all control characteristics (can partial out), high renewable, time, post, time*post + (high renewable)*post+ (high renewable)*time + (high renewable)*time*post (coef of interest is (high renewable)*post) 
 # high_renewable == 1 if percent_renewable==100
 df_version1 %>% count(week)
@@ -36,53 +151,226 @@ df_rdid_m <- df_version1 %>% filter(month_seq >=6, month_seq <=12)
 model_week <- feols(
   variable_rate_1 ~ 
     high_renewable +
-    monthly_rec_price +
-    lag_rec_price +
+    high_renewable:rec_price_kwh + naturalgas_price_kwh +
+    # high_renewable*lag_rec_price + lag_naturalgas +
     post_w +
     high_renewable*post_w +
-    week_c + week_c:post_w + high_renewable:week_c + high_renewable:week_c:post_w 
+    week_c +
+    high_renewable:week_c  +
+    week_c:post_w +
+    high_renewable:week_c:post_w
     + i(TDU_service_territory, ref = "Eversource") +
-    demean_contract_term_1 + contract_2 +
-    early_termination_fee +
+    demean_contract_term_1 +
+    contract_2 +
+    early_termination_bin +
     airline + charity + gift_card + giftcard_amount_c +
-    homedepot + opt_in + rebate + shop_dine +
+    # homedepot + 
+    opt_in + rebate + shop_dine +
     i(eligibility_restriction, ref = "No") +
-    load_factor + enroll_online + new_customer_only +
-    i(season, ref = "summer")
-    # | supplier
+    load_factor + enroll_online + new_customer_only 
+  +    i(season, ref = "summer")
+    | supplier 
     ,
-  data = df_rdid,
-  vcov = "hetero"
-)
+  data = df_rdid %>% filter(contract_term_1 %in% c(6, 12, 24)) %>% filter(first_date!="2021-01-06"),
+  # vcov = "hetero"
+  weights = ~n_posted,
+  cluster = ~ new_id
+  )
 round_up_3(summary(model_week)$coeftable)
 summary(model_week)
 
+# 2. Get residuals and add them to df
+df_rdid_filtered <- df_rdid %>% filter(contract_term_1 %in% c(6, 12, 24)) %>%
+  mutate(resid_price = resid(model_week))
+
+# 3. Compute average residual price for high vs low renewable, by September 14 2021 is the treatment date
+# (replace `date` or `month` with your actual time variable)
+avg_resid <- df_rdid_filtered %>%
+  group_by(time_period = floor_date(Date, "month"), high_renewable) %>%
+  summarise(mean_resid = mean(resid_price, na.rm = TRUE), .groups = "drop")
+
+# 4. Compute the difference (high - low)
+diff_resid <- avg_resid %>%
+  pivot_wider(names_from = high_renewable, values_from = mean_resid, names_prefix = "renewable_") %>%
+  mutate(diff = renewable_1 - renewable_0)
+
+# 5. Plot average residuals for each group
+treatment_date <- as.Date("2021-09-14")
+russiaukraine_war <- as.Date("2022-02-24")
+
+ggplot(avg_resid, aes(x = time_period, y = mean_resid, color = factor(high_renewable))) +
+  geom_line(linewidth = 1.1) +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  geom_vline(xintercept = russiaukraine_war, linetype = "dashed") +
+  annotate("text",
+           x = treatment_date, y = max(avg_resid$mean_resid, na.rm = TRUE),
+           label = "Treatment (2021-09-14)", vjust = -0.5, angle = 90, size = 3) +
+  scale_color_manual(
+    values = c("0" = "gray40", "1" = "darkgreen"),
+    breaks = c("0","1"),
+    labels = c("Low renewable", "High renewable")
+  ) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m") +
+  labs(
+    x = "Time",
+    y = "Residualized price",
+    color = "Plan type",
+    title = "Residualized Price Trends: High vs. Low Renewable Plans",
+    subtitle = "Vertical line marks treatment on 2021-09-14"
+  ) +
+  theme_minimal()
+
+# 6. Plot the difference between groups (High – Low)
+# 1) Make sure time_period is Date (if it came from floor_date it's already Date;
+# if it's character or factor, coerce)
+diff_resid <- diff_resid %>%
+  mutate(time_period = as.Date(time_period))
+
+# 2) Set your treatment date
+treatment_date <- as.Date("2021-09-14")
+
+# 3) Plot
+ggplot(diff_resid, aes(x = time_period, y = diff)) +
+  geom_line(color = "steelblue", linewidth = 1.1) +
+  geom_hline(yintercept = 0, linetype = "dotted") +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+    geom_vline(xintercept = russiaukraine_war, linetype = "dashed") +
+  labs(
+    x = "Time",
+    y = "High – Low renewable residual price difference",
+    title = "Difference in Residualized Mean Prices (High – Low Renewable)",
+    subtitle = "Dashed line: treatment on 2021-09-14"
+  ) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m") +
+  theme_minimal()
+
+
+b <- coef(model_week)
+V <- vcov(model_week)
+
+t_hr   <- "high_renewable"
+t_lag  <- "high_renewable:lag_rec_price"
+t_post <- "post_w:high_renewable"
+t_wk   <- "high_renewable:week_c"
+t_3way <- "post_w:high_renewable:week_c"
+
+terms <- c(t_hr, t_lag, t_post, t_wk, t_3way)
+
+b_sub <- b[terms]
+V_sub <- V[terms, terms, drop = FALSE]
+
+lag_bar <- mean(df_rdid$lag_rec_price, na.rm = TRUE)
+wk_pre  <- -1
+wk_post <-  0
+
+w_pre  <- c(1, lag_bar, 0, wk_pre,  0)
+w_post <- c(1, lag_bar, 1, wk_post, wk_post)
+
+ME_pre  <- sum(b_sub * w_pre)
+ME_post <- sum(b_sub * w_post)
+
+se_pre  <- sqrt(drop(t(w_pre)  %*% V_sub %*% w_pre))
+se_post <- sqrt(drop(t(w_post) %*% V_sub %*% w_post))
+
+# discontinuity in the marginal effect: post@0 - pre@-1
+w_jump  <- w_post - w_pre
+ME_jump <- sum(b_sub * w_jump)
+se_jump <- sqrt(drop(t(w_jump) %*% V_sub %*% w_jump))
+
+tibble::tibble(
+  point = c("Pre (week_c=-1, post=0)", "Post (week_c=0, post=1)", "Jump (Post0 - Pre-1)"),
+  marginal_effect = c(ME_pre, ME_post, ME_jump),
+  std_error = c(se_pre, se_post, se_jump),
+  ci_lower = marginal_effect - 1.96 * std_error,
+  ci_upper = marginal_effect + 1.96 * std_error
+)
+
 model_month <- feols(
   variable_rate_1 ~ 
-    high_renewable +
-    monthly_rec_price +
-    lag_rec_price +
+    high_renewable*monthly_rec_price + naturalgas_price +
+    # high_renewable*lag_rec_price + lag_naturalgas +
     post_m +
     high_renewable*post_m +
     month_c + month_c:post_m + high_renewable:month_c + high_renewable:month_c:post_m
     + i(TDU_service_territory, ref = "Eversource") +
-    demean_contract_term_1 + contract_2 +
+    # demean_contract_term_1 + 
+    contract_2 +
     early_termination_fee +
+    # combined_incentive +
     airline + charity + gift_card + giftcard_amount_c +
     homedepot + opt_in + rebate + shop_dine +
     i(eligibility_restriction, ref = "No") +
     load_factor + enroll_online + new_customer_only +
     i(season, ref = "summer")
-    # | supplier
+    | supplier
     ,
-  data = df_rdid_m,
-  vcov = "hetero"
+  data = df_rdid_m %>% filter(contract_term_1==6),
+  # vcov = "hetero",
+  cluster = ~ new_id
 )
 round_up_3(summary(model_month)$coeftable)
 summary(model_month)
+# --- 2) Marginal effect of high_renewable at cutoff: last pre vs first post ---
+b <- coef(model_month)
+V <- vcov(model_month)
 
+# term names (match model_month output)
+t_hr   <- "high_renewable"
+t_lag  <- "high_renewable:lag_rec_price"
+t_post <- "high_renewable:post_m"
+t_mth  <- "high_renewable:month_c"
+t_3way <- "high_renewable:post_m:month_c"
 
+terms <- c(t_hr, t_lag, t_post, t_mth, t_3way)
 
+# guardrail: check terms exist (if collinearity drops them)
+missing_terms <- setdiff(terms, names(b))
+if (length(missing_terms) > 0) {
+  warning("These terms are missing (likely dropped for collinearity): ",
+          paste(missing_terms, collapse = ", "))
+}
+
+# keep only available terms
+terms_ok <- intersect(terms, names(b))
+b_sub <- b[terms_ok]
+V_sub <- V[terms_ok, terms_ok, drop = FALSE]
+
+# evaluation points
+lag_bar <- mean(df_rdid_m$lag_rec_price, na.rm = TRUE)
+
+m_pre  <- -1  # last pre month (month_seq==8)
+m_post <-  0  # first post month (month_seq==9)
+
+# weights correspond to (HR, HR:lag, post:HR, HR:month, post:HR:month)
+w_pre_full  <- c(1, lag_bar, 0, m_pre,  0)
+w_post_full <- c(1, lag_bar, 1, m_post, m_post)
+
+names(w_pre_full)  <- terms
+names(w_post_full) <- terms
+
+w_pre  <- w_pre_full[terms_ok]
+w_post <- w_post_full[terms_ok]
+
+# marginal effects
+ME_pre  <- sum(b_sub * w_pre)
+ME_post <- sum(b_sub * w_post)
+
+# delta-method SEs
+se_pre  <- sqrt(drop(t(w_pre)  %*% V_sub %*% w_pre))
+se_post <- sqrt(drop(t(w_post) %*% V_sub %*% w_post))
+
+# jump in marginal effect: post@0 - pre@-1
+w_jump  <- w_post - w_pre
+ME_jump <- sum(b_sub * w_jump)
+se_jump <- sqrt(drop(t(w_jump) %*% V_sub %*% w_jump))
+
+tibble(
+  point = c("Pre (month_c=-1, post_m=0)", "Post (month_c=0, post_m=1)", "Jump (Post0 - Pre-1)"),
+  marginal_effect = c(ME_pre, ME_post, ME_jump),
+  std_error = c(se_pre, se_post, se_jump),
+  ci_lower = marginal_effect - 1.96 * std_error,
+  ci_upper = marginal_effect + 1.96 * std_error
+)
 ```
 
 Remove the last few periods where there are very few high renewable plans as a robustness check.
@@ -119,31 +407,58 @@ Above + interaction terms of each characteristic with time
 
 BELOW IS THE TWO STAGE ESTIMATION AT THE MONTH LEVEL.
 ```{r monthly w supplier fe}
+df_selected <- df_version1 %>% filter(contract_term_1 %in% c(6, 12, 24)) %>% filter(supplier %in% c(
+"Verde Energy USA, Inc.", 
+"Major Energy Electric Services, LLC", 
+"Ambit Energy", 
+"Constellation NewEnergy, Inc.", 
+"CT Gas & Electric, Inc.", 
+"Direct Energy", 
+"Energy Rewards", 
+"North American Power" , 
+"Sunwave Gas & Power", 
+"Think Energy", 
+"XOOM Energy Connecticut, LLC", 
+"Choice Energy, LLC",
+"Public Power, LLC"
+)) 
+%>% filter(first_date!="2021-01-06") 
+
+df_selected <- df_version1
+
 # 1) Estimate one model per month
 m_multi <- feols(
   variable_rate_1 ~
     high_renewable +
-    monthly_rec_price +
-    lag_rec_price +
+    high_renewable:rec_price_kwh +
+    # lag_naturalgas + 
+    naturalgas_price_kwh +
     i(TDU_service_territory, ref = "Eversource") +
-    demean_contract_term_1 + contract_2 +
-    early_termination_fee +
+    contract_term_1 +
+    contract_2 +
+    early_termination_bin +
+    # combined_incentive +
     airline + charity + gift_card + giftcard_amount +
-    homedepot + opt_in + rebate + shop_dine +
+    # homedepot + 
+    rebate + shop_dine +
     i(eligibility_restriction, ref = "No") +
-    load_factor + 
-    # load_factor_num +
-    enroll_online + new_customer_only 
+    load_factor + new_customer_only 
+
   | supplier ,                     # uncomment for supplier FE
-  data  = df_version1,
+  data  = df_selected ,
   # vcov  = "hetero",
-  # cluster = ~ supplier,
-  # cluster = ~ new_id,
+  # weights = ~ n_posted,
+  cluster = ~ new_id,
   split = ~ month_seq
 )
 
 # 2) Build a clean month index, then pair it with the model list
 mods <- as.list(m_multi)
+for (i in seq_along(mods)) {
+  cat("\n================ Model", i, "================\n")
+  print(round_up_3(coeftable(mods[[i]])))
+}
+
 # 2. Extract and format the results
 results_by_month <- purrr::map_dfr(mods, ~ broom::tidy(.x), .id = "Month") %>%
   
@@ -180,7 +495,7 @@ print(results_by_month, n=99)
           # variation_check %>%
           #   filter(if_any(starts_with("uniq_"), ~ .x == 1))
 
-month_levels <- sort(unique(df_version1$month_seq[!is.na(df_version1$month_seq)]))
+month_levels <- sort(unique(df_selected$month_seq[!is.na(df_selected$month_seq)]))
 
 coef_df <- map2_dfr(
   month_levels, mods,
@@ -218,10 +533,25 @@ ggplot(coef_df, aes(x = month_seq, y = estimate)) +
   ) +
   theme_minimal(base_size = 13)
 ```
+
 ```{r RD on estimates 1}
 # y = outcome, x = running variable, cutoff at 0
-out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "triangular", c = 9)
-# out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "uniform", c = 9)
+out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "triangular", c = 9, , bwselect = "mserd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "triangular", c = 9, , bwselect = "cerrd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "epanechnikov", c = 9, , bwselect = "mserd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "epanechnikov", c = 9, , bwselect = "cerrd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "uniform", c = 9, , bwselect = "mserd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$month_seq, kernel = "uniform", c = 9, , bwselect = "cerrd")
 summary(out)
 
 # plot
@@ -243,6 +573,91 @@ rdplot(coef_df$estimate,
        title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (uniform)",
        c = 9)
 ```
+
+```{r corr REC premium and REC prices}
+coef_df %<>% left_join(df_selected %>% select(month_seq, rec_price_kwh) %>% distinct(), by="month_seq")
+# Pearson correlation with significance test
+cor.test(coef_df$estimate, coef_df$rec_price_kwh)
+# 	Pearson's product-moment correlation
+# 
+# data:  coef_df$estimate and coef_df$rec_price_kwh
+# t = 1.6708, df = 18, p-value = 0.112
+# alternative hypothesis: true correlation is not equal to 0
+# 95 percent confidence interval:
+#  -0.09081831  0.69607882
+# sample estimates:
+#       cor 
+# 0.3664289 
+
+# Spearman correlation with significance test
+cor.test(coef_df$estimate, coef_df$rec_price_kwh, method = "spearman")
+# 	Spearman's rank correlation rho
+# 
+# data:  coef_df$estimate and coef_df$rec_price_kwh
+# S = 646, p-value = 0.02184
+# alternative hypothesis: true rho is not equal to 0
+# sample estimates:
+#       rho 
+# 0.5142857 
+
+
+# Visualize the relationship
+ggplot(coef_df, aes(x = rec_price_kwh, y = estimate)) +
+  geom_point() +
+  geom_smooth(method = "lm", se = FALSE, color = "blue") +  # Linear fit
+  geom_smooth(method = "loess", se = FALSE, color = "red") + # Flexible fit
+  labs(title = "Estimate vs REC Price",
+       subtitle = "Blue = linear, Red = loess") +
+  theme_minimal()
+
+# Check for outliers
+summary(coef_df$estimate)
+summary(coef_df$rec_price_kwh)
+
+# 1. Check influence of that outlier
+coef_df %>% 
+  arrange(estimate) %>% 
+  head()
+
+# 2. Sensitivity analysis - correlation without outlier
+coef_df_no_outlier <- coef_df %>% filter(month_seq < 15)
+cor.test(coef_df_no_outlier$estimate, coef_df_no_outlier$rec_price_kwh)
+# 	Pearson's product-moment correlation
+# 
+# data:  coef_df_no_outlier$estimate and coef_df_no_outlier$rec_price_kwh
+# t = 2.9474, df = 12, p-value = 0.0122
+# alternative hypothesis: true correlation is not equal to 0
+# 95 percent confidence interval:
+#  0.1789854 0.8770494
+# sample estimates:
+#       cor 
+# 0.6480246
+
+# 3. Or try a log transformation if REC price is right-skewed
+cor.test(coef_df$estimate, log(coef_df$rec_price_kwh))
+# 	Pearson's product-moment correlation
+# 
+# data:  coef_df$estimate and log(coef_df$rec_price_kwh)
+# t = 1.8777, df = 18, p-value = 0.07672
+# alternative hypothesis: true correlation is not equal to 0
+# 95 percent confidence interval:
+#  -0.04604803  0.71855042
+# sample estimates:
+#       cor 
+# 0.4047198 
+cor.test(coef_df_no_outlier$estimate, coef_df_no_outlier$rec_price_kwh, method = "spearman")
+
+# 	Spearman's rank correlation rho
+# 
+# data:  coef_df_no_outlier$estimate and coef_df_no_outlier$rec_price_kwh
+# S = 166, p-value = 0.0172
+# alternative hypothesis: true rho is not equal to 0
+# sample estimates:
+#       rho 
+# 0.6351648 
+
+```
+
 
 ```{r monthly wo supplier fe}
 # 1) Estimate one model per month
@@ -369,7 +784,6 @@ rdplot(coef_df$estimate,
        c = 9)
 ```
 
-
 ```{r monthly w supplier fe (reduced data)}
 # # 1) Estimate one model per month
 # m_multi <- feols(
@@ -454,7 +868,6 @@ rdplot(coef_df$estimate,
 #        c = 9)
 # "Not enough observations to perform bin calculations"
 ```
-
 ```{r monthly wo supplier fe (reduced data)}
 # # 1) Estimate one model per month
 # m_multi <- feols(
@@ -537,7 +950,6 @@ rdplot(coef_df$estimate,
 #        c = 9)
 # "Not enough observations to perform bin calculations"
 ```
-
 
 ```{r monthly wo supplier fe 2}
 # 1) Estimate one model per month
@@ -628,72 +1040,161 @@ rdplot(coef_df$estimate,
 BELOW IS THE TWO STAGE ESTIMATION AT THE WEEK LEVEL.
 
 ```{r weekly w supplier fe}
-# 1) Estimate one model per month
+# 1) Estimate one model per week
 m_multi <- feols(
   variable_rate_1 ~
     high_renewable +
-    monthly_rec_price +
-    lag_rec_price +
+    high_renewable:rec_price_kwh +
+    # lag_naturalgas + 
+    naturalgas_price_kwh +
     i(TDU_service_territory, ref = "Eversource") +
-    demean_contract_term_1 + contract_2 +
-    early_termination_fee +
+    contract_term_1 +
+    contract_2 +
+    early_termination_bin +
+    # combined_incentive +
     airline + charity + gift_card + giftcard_amount +
-    homedepot + opt_in + rebate + shop_dine +
+    # homedepot + 
+    opt_in + rebate + shop_dine +
     i(eligibility_restriction, ref = "No") +
     load_factor + enroll_online + new_customer_only
   | supplier,                     # uncomment for supplier FE
-  data  = df_version1,
+  ,
+  data  = df_version1 %>% filter(contract_term_1 %in% c(6, 12, 24)),
+  # %>% filter(week<75, week>25),
   # vcov  = "hetero",
-  # cluster = ~ new_id,
-  cluster = ~ supplier,
+  cluster = ~ new_id,
+  # cluster = ~ supplier,
   split = ~ week
 )
+# df_version1 %>% filter(contract_term_1==18) %>% count(year_month) %>% print(n=30)
 
 # 2) Build a clean month index, then pair it with the model list
 mods <- as.list(m_multi)
-month_levels <- sort(unique(df_version1$week[!is.na(df_version1$week)]))
+# for (i in seq_along(mods)) {
+#   cat("\n================ Model", i, "================\n")
+#   print(round_up_3(coeftable(mods[[i]])))
+# }
+
+# IMPORTANT: week values actually present in df6, in the order fixest used
+weeks_in_sample <- df_version1 %>%
+  # filter(contract_term_1 == "36", !is.na(week)) %>%
+  distinct(week) %>%
+  arrange(week) %>%
+  pull(week)
+names(mods) <- weeks_in_sample
 
 coef_df <- map2_dfr(
-  month_levels, mods,
-  ~ {
+  weeks_in_sample, mods,
+  ~{
     fit <- .y
-    ct  <- summary(fit)$coeftable
+    ct  <- coeftable(fit)     # <- use coeftable() directly
 
-    # Skip month if the coefficient isn't present (e.g., dropped for no variation)
-    if (!"high_renewable" %in% rownames(ct)) return(NULL)
+    term <- "high_renewable"
 
-    ci <- suppressMessages(confint(fit, "high_renewable"))
+    if (!term %in% rownames(ct)) {
+      return(tibble(
+        week = .x,
+        estimate = NA_real_,
+        p_value  = NA_real_,
+        ci_lower = NA_real_,
+        ci_upper = NA_real_,
+        n_obs    = nobs(fit),
+        missing_coef = TRUE
+      ))
+    }
+
+    est <- unname(ct[term, "Estimate"])
+    se  <- unname(ct[term, "Std. Error"])
+    pv  <- unname(ct[term, "Pr(>|t|)"])
+
     tibble(
       week = .x,
-      estimate  = unname(ct["high_renewable", "Estimate"]),
-      p_value   = unname(ct["high_renewable", "Pr(>|t|)"]),
-      ci_lower  = as.numeric(ci[1]),
-      ci_upper  = as.numeric(ci[2]),
-      n_obs     = nobs(fit)
+      estimate = est,
+      p_value  = pv,
+      ci_lower = est - 1.96 * se,
+      ci_upper = est + 1.96 * se,
+      n_obs    = nobs(fit),
+      missing_coef = FALSE
     )
   }
 ) %>% arrange(week)
 
-# 3) Plot
+coef_df <- coef_df %>%
+  mutate(
+    y_point = if_else(missing_coef, 0, estimate)  # <- show missing weeks at 0
+  )
+
 ggplot(coef_df, aes(x = week, y = estimate)) +
   geom_hline(yintercept = 0, linetype = "dashed") +
   geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
-  geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2) +
-  geom_line(linewidth = 1) +
-  geom_point(size = 1.5) +
+    geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+  geom_ribbon(
+    aes(ymin = ci_lower, ymax = ci_upper),
+    alpha = 0.2,
+    na.rm = TRUE
+  ) +
+  geom_line(linewidth = 1, na.rm = TRUE) +
+  # points: use y_point so missing weeks appear at 0
+  geom_point(aes(y = y_point, color = missing_coef), size = 1.7) +
+  scale_color_manual(
+    values = c(`TRUE` = "green", `FALSE` = "black"),
+    labels = c(`TRUE` = "Dropped/absent (NA)", `FALSE` = "Estimated"),
+    name = ""
+  ) +
   labs(
     x = "Week",
     y = "Hedonic coefficient on high_renewable",
     title = "Hedonic premium for 100% renewable (w Supplier FE)",
-    subtitle = "Point estimates with 95% CIs (White/HC SEs)"
+    subtitle = "Point estimates with 95% CIs (missing weeks shown in green at 0)"
   ) +
   theme_minimal(base_size = 13)
 
+# for print
+coef_df <- coef_df %>%
+  mutate(
+    y_point = if_else(missing_coef, 0, estimate)  # <- show missing weeks at 0
+  )
+coef_df %>% filter(p_value<0.1) %>% print(n=99)
+ggplot(coef_df %>% filter(week<73), aes(x = week, y = estimate)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+  geom_ribbon(
+    aes(ymin = ci_lower, ymax = ci_upper),
+    alpha = 0.2,
+    na.rm = TRUE
+  ) +
+  geom_line(linewidth = 1, na.rm = TRUE) +
+  geom_point(aes(y = y_point, color = missing_coef), size = 1.7) +
+  scale_color_manual(
+    values = c(`TRUE` = "green", `FALSE` = "black"),
+    labels = c(`TRUE` = "Dropped/absent (NA)", `FALSE` = "Estimated"),
+    name = ""
+  ) +
+  labs(
+    x = "Week",
+    y = "Hedonic coefficient on 100% REC products",
+    title = "",
+    subtitle = ""
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "none")
 ```
 
 ```{r RD on estimates 3}
 # y = outcome, x = running variable, cutoff at 0
-out <- rdrobust(coef_df$estimate, coef_df$week, c = 37)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "triangular", bwselect = "mserd")
+summary(out)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "triangular", bwselect = "cerrd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "epanechnikov", bwselect = "mserd")
+summary(out)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "epanechnikov", bwselect = "cerrd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "uniform", bwselect = "mserd")
+summary(out)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "uniform", bwselect = "cerrd")
 summary(out)
 
 # Plot
@@ -717,6 +1218,150 @@ rdplot(coef_df$estimate,
 
 ```
 
+```{r marginal weekly w monthly rec price and supplier fe}
+# 1) Estimate one model per month
+m_multi <- feols(
+  variable_rate_1 ~
+    high_renewable*monthly_rec_price + naturalgas_price +
+    # high_renewable*lag_rec_price + lag_naturalgas +
+    i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + 
+    contract_2 +
+    early_termination_fee +
+    combined_incentive +
+    # airline + charity + gift_card + giftcard_amount +
+    # homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only
+  | supplier,                     # uncomment for supplier FE
+  data  = df_version1 ,
+  # %>% filter(week<75, week>25),
+  # vcov  = "hetero",
+  cluster = ~ new_id,
+  # cluster = ~ supplier,
+  split = ~ week
+)
+
+lag_week <- df_version1 %>%
+  group_by(week) %>%
+  summarise(lag_mean = mean(lag_rec_price, na.rm = TRUE), .groups = "drop")
+
+mods <- as.list(m_multi)
+# for (i in seq_along(mods)) {
+#   cat("\n================ Model", i, "================\n")
+#   print(round_up_3(coeftable(mods[[i]])))
+# }
+me_df <- map2_dfr(
+  week_levels, mods,
+  ~{
+    fit <- .y
+    ct  <- summary(fit)$coeftable
+    vc  <- vcov(fit)
+
+    b1 <- "high_renewable"
+    b3 <- "high_renewable:monthly_rec_price"
+    # b3 <- "high_renewable:lag_rec_price"
+
+    # lag mean for this week (could be NA if all missing)
+    lag_bar <- lag_week$lag_mean[match(.x, lag_week$week)]
+
+    # if missing terms or lag_bar missing -> NA row
+    if (!all(c(b1, b3) %in% rownames(ct)) || is.na(lag_bar)) {
+      return(tibble(
+        week = .x,
+        me = NA_real_,
+        se = NA_real_,
+        missing_coef = TRUE
+      ))
+    }
+
+    beta1 <- coef(fit)[b1]
+    beta3 <- coef(fit)[b3]
+
+    me <- beta1 + beta3 * lag_bar
+
+    V <- vc[c(b1, b3), c(b1, b3), drop = FALSE]
+    g <- matrix(c(1, lag_bar), ncol = 1)     # gradient column vector
+
+    se <- sqrt(drop(t(g) %*% V %*% g))
+
+    tibble(
+      week = .x,
+      me = me,
+      se = se,
+      missing_coef = FALSE
+    )
+  }
+) %>% arrange(week)
+
+me_df <- me_df %>%
+  mutate(
+    ci_lower = me - 1.96 * se,
+    ci_upper = me + 1.96 * se,
+    y_point  = if_else(missing_coef, 0, me)
+  )
+
+ggplot(me_df, aes(x = week)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+
+  # CI as vertical bars (most visible when CIs are sparse)
+  geom_errorbar(
+    aes(ymin = ci_lower, ymax = ci_upper),
+    width = 0,
+    alpha = 0.8,
+    na.rm = TRUE
+  ) +
+
+  # optional ribbon too (won't hurt)
+  geom_ribbon(
+    aes(ymin = ci_lower, ymax = ci_upper),
+    alpha = 0.25,
+    na.rm = TRUE
+  ) +
+
+  geom_line(aes(y = me), linewidth = 1, na.rm = TRUE) +
+  geom_point(aes(y = y_point, color = missing_coef), size = 2) +
+  scale_color_manual(
+    values = c(`TRUE` = "green", `FALSE` = "black"),
+    labels = c(`TRUE` = "Dropped/absent (NA)", `FALSE` = "Estimated"),
+    name = ""
+  ) +
+  labs(
+    x = "Week",
+    y = "Marginal effect of high_renewable",
+    title = "Marginal effect of 100% renewable (w Supplier FE)",
+    subtitle = "95% CIs shown as error bars; missing weeks in green at 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+```
+```{r RD on marginal estimates}
+# y = outcome, x = running variable, cutoff at 0
+out <- rdrobust(me_df$me, coef_df$week, c = 37)
+summary(out)
+
+# Plot
+rdplot(me_df$me,
+       me_df$week,
+       kernel = "triangular",
+       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (triangular)",
+       c = 37)
+
+rdplot(me_df$me,
+       me_df$week,
+       kernel = "epanechnikov",
+       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (epanechnikov)",
+       c = 37)
+
+rdplot(me_df$me,
+       me_df$week,
+       kernel = "uniform",
+       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (uniform)",
+       c = 37)
+
+```
 
 ```{r weekly wo supplier fe}
 # 1) Estimate one model per month
@@ -740,6 +1385,11 @@ m_multi <- feols(
 
 # 2) Build a clean month index, then pair it with the model list
 mods <- as.list(m_multi)
+for (i in seq_along(mods)) {
+  cat("\n================ Model", i, "================\n")
+  print(round_up_3(coeftable(mods[[i]])))
+}
+
 month_levels <- sort(unique(df_version1$week[!is.na(df_version1$week)]))
 
 coef_df <- map2_dfr(
@@ -976,35 +1626,97 @@ Below is a RD on variable_rate_1 (NOT WTP estimates) using only high_renewable p
 This analysis helps to see whether there was a change in the prices of high renewable plans following the relabeling.
 ```{r RD w cov (w/o supplier fe)}
 # RD on high renewable plans
-# choose covariates (numeric + factor)
-cov_num <- c("high_renewable", "TDU_service_territory", "demean_contract_term_1", 
-             "contract_2", "early_termination_fee", "airline", "charity",
-             "gift_card", "giftcard_amount", "homedepot", "opt_in", 
-             "rebate", "shop_dine", "eligibility_restriction",
-             "enroll_online", "new_customer_only", "load_factor", "season", "year",
-             "monthly_rec_price", "lag_rec_price"
-             )
-
-
-df_version2 <- df_version1 %>% filter(high_renewable==1)
+df_version2 <- df_version1 %>% filter(high_renewable == 1)
 df_version2$days_to_cutoff <- as.numeric(df_version2$Date - treatment_date)
+
+# filter until the war
+# df_version2 %<>% filter(Date < russiaukraine_war)
+
+# CREATE the interaction variable first
+df_version2$rec_ng_interaction <- df_version2$rec_price_kwh * df_version2$high_renewable
+
+# Now choose covariates (numeric + factor)
+cov_num <- c("TDU_service_territory", "contract_term_1", 
+             "contract_2", "early_termination_bin", "airline", "charity",
+             "gift_card", "giftcard_amount",  
+             "rebate", "shop_dine", "eligibility_restriction",
+             "new_customer_only", "load_factor", "season", "year",
+             "rec_price_kwh", "naturalgas_price_kwh",
+             "rec_ng_interaction"  # Add the created interaction here
+)
+
 
 # 1. Select only the covariate columns from the main data frame
 df_covs <- df_version2[, cov_num, drop = FALSE]
 
-# 3. Convert any character columns to factors
-# (model.matrix needs factors, not characters, to create dummies)
+# 2. Convert any character columns to factors
 df_covs[sapply(df_covs, is.character)] <- 
   lapply(df_covs[sapply(df_covs, is.character)], as.factor)
 
-# 4. Create the final numeric matrix
-# The formula ~ . - 1 means:
-#   ~ .   = use all columns in the data
-#   - 1   = drop the intercept term 
+# 3. Create the final numeric matrix
 covs_matrix <- model.matrix(~ . - 1, data = df_covs)
 
-# y = outcome, x = running variable, cutoff at 0
-out <- rdrobust(df_version2$variable_rate_1, df_version2$days_to_cutoff, covs = covs_matrix, c = 0, kernel = "triangular")
+# Run RD
+out <- rdrobust(
+  df_version2$variable_rate_1, 
+  df_version2$days_to_cutoff, 
+  covs = covs_matrix, 
+  c = 0, 
+  kernel = "triangular",
+  bwselect = "mserd"
+)
+summary(out)
+
+out <- rdrobust(
+  df_version2$variable_rate_1, 
+  df_version2$days_to_cutoff, 
+  covs = covs_matrix, 
+  c = 0, 
+  kernel = "triangular",
+  bwselect = "cerrd"
+)
+summary(out)
+
+
+out <- rdrobust(
+  df_version2$variable_rate_1, 
+  df_version2$days_to_cutoff, 
+  covs = covs_matrix, 
+  c = 0, 
+  kernel = "epanechnikov",
+  bwselect = "mserd"
+)
+summary(out)
+
+out <- rdrobust(
+  df_version2$variable_rate_1, 
+  df_version2$days_to_cutoff, 
+  covs = covs_matrix, 
+  c = 0, 
+  kernel = "epanechnikov",
+  bwselect = "cerrd"
+)
+summary(out)
+
+
+out <- rdrobust(
+  df_version2$variable_rate_1, 
+  df_version2$days_to_cutoff, 
+  covs = covs_matrix, 
+  c = 0, 
+  kernel = "uniform",
+  bwselect = "mserd"
+)
+summary(out)
+
+out <- rdrobust(
+  df_version2$variable_rate_1, 
+  df_version2$days_to_cutoff, 
+  covs = covs_matrix, 
+  c = 0, 
+  kernel = "uniform",
+  bwselect = "cerrd"
+)
 summary(out)
 
 # quick diagnostic plot
@@ -1020,46 +1732,470 @@ rdplot(
 ```
 
 ```{r RD w cov (w supplier fe)}
-# choose covariates (numeric + factor)
-cov_num <- c("high_renewable", "TDU_service_territory", "demean_contract_term_1", 
-             "contract_2", "early_termination_fee", "airline", "charity",
-             "gift_card", "giftcard_amount", "homedepot", "opt_in", 
+# RD on high renewable plans
+df_version2 <- df_version1 %>% filter(high_renewable == 1)
+df_version2$days_to_cutoff <- as.numeric(df_version2$Date - treatment_date)
+
+# CREATE the interaction variable first
+df_version2$rec_ng_interaction <- df_version2$rec_price_kwh * df_version2$high_renewable
+
+# Now choose covariates (numeric + factor)
+cov_num <- c("TDU_service_territory", "demean_contract_term_1", 
+             "contract_2", "early_termination_bin", "airline", "charity",
+             "gift_card", "giftcard_amount",  
              "rebate", "shop_dine", "eligibility_restriction",
-             "enroll_online", "new_customer_only", "load_factor",
-             "supplier", "season", "year",
-             "monthly_rec_price", "lag_rec_price"
+             "new_customer_only", "load_factor", "season", "year",
+             "rec_price_kwh", "naturalgas_price_kwh",
+             "rec_ng_interaction", "supplier"
 )
 
-df_version2 <- df_version1 %>% filter(high_renewable==1)
-df_version2$days_to_cutoff <- as.numeric(df_version2$Date - treatment_date)
 
 # 1. Select only the covariate columns from the main data frame
 df_covs <- df_version2[, cov_num, drop = FALSE]
 
-# 3. Convert any character columns to factors
-# (model.matrix needs factors, not characters, to create dummies)
+# 2. Convert any character columns to factors
 df_covs[sapply(df_covs, is.character)] <- 
   lapply(df_covs[sapply(df_covs, is.character)], as.factor)
 
-# 4. Create the final numeric matrix
-# The formula ~ . - 1 means:
-#   ~ .   = use all columns in the data
-#   - 1   = drop the intercept term (rdrobust handles this)
+# 3. Create the final numeric matrix
 covs_matrix <- model.matrix(~ . - 1, data = df_covs)
 
-# y = outcome, x = running variable, cutoff at 0
-out <- rdrobust(df_version2$variable_rate_1, df_version2$days_to_cutoff, covs = covs_matrix, c = 0, kernel = "triangular")
+# Run RD
+out <- rdrobust(
+  df_version2$variable_rate_1, 
+  df_version2$days_to_cutoff, 
+  covs = covs_matrix, 
+  c = 0, 
+  kernel = "triangular"
+)
 summary(out)
 
-# quick diagnostic plot
-rdplot(
-  y = df_version2$variable_rate_1,
-  x = df_version2$days_to_cutoff,
-  c = 0,
-  covs = covs_matrix, 
-  kernel = "triangular",
-  title = "RD Plot of variable_rate_1 for high renewable plans wo Supplier FE"
+```
+
+```{r weekly w selected supplier fe}
+df_selected <- df_version1 %>% filter(contract_term_1 %in% c(6, 12, 24)) %>% filter(supplier %in% c(
+"Verde Energy USA, Inc.", 
+"Major Energy Electric Services, LLC", 
+"Ambit Energy", 
+"Constellation NewEnergy, Inc.", 
+"CT Gas & Electric, Inc.", 
+"Direct Energy", 
+"Energy Rewards", 
+"North American Power" , 
+"Sunwave Gas & Power", 
+"Think Energy", 
+"XOOM Energy Connecticut, LLC", 
+"Choice Energy, LLC",
+"Public Power, LLC"
+)) 
+%>% filter(first_date!="2021-01-06") 
+
+df_selected <- df_version1 %>% filter(first_date!="2021-01-06") 
+
+# 6 months
+df_selected %<>% filter(contract_term_1==6) %>% filter(supplier %in% c(
+  "Verde Energy USA, Inc.", 
+  "Major Energy Electric Services, LLC", 
+  "Ambit Energy"
+)) 
+
+# 12 months
+df_selected %<>% filter(contract_term_1==12) %>% filter(supplier %in% c(
+  "Verde Energy USA, Inc.", 
+  "Major Energy Electric Services, LLC", 
+  "Ambit Energy",
+  "Constellation NewEnergy, Inc.",
+  "CT Gas & Electric, Inc.", 
+  "Direct Energy", 
+  "Energy Rewards", 
+  "Major Energy Electric Services, LLC",
+  "North American Power" , 
+  "Public Power, LLC",
+  "Sunwave Gas & Power", 
+  "Think Energy", 
+  "XOOM Energy Connecticut, LLC"
+)) 
+
+# 24 months
+df_selected %<>% filter(contract_term_1==24) %>% filter(supplier %in% c(
+  "Choice Energy, LLC",
+  "CT Gas & Electric, Inc.",
+  "Energy Rewards",
+   "Major Energy Electric Services, LLC",
+   "Public Power, LLC",
+  "Think Energy", 
+  "Verde Energy USA, Inc."
+)) 
+# 1) Estimate one model per week
+m_multi <- feols(
+  variable_rate_1 ~
+    high_renewable +
+    high_renewable:rec_price_kwh +
+    naturalgas_price_kwh +
+    i(TDU_service_territory, ref = "Eversource") +
+    contract_term_1 +
+    contract_2 +
+    early_termination_bin +
+    # combined_incentive +
+    airline + charity + gift_card + giftcard_amount +
+    # homedepot + 
+     rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + new_customer_only
+  | supplier,                     # uncomment for supplier FE
+  ,
+  data  = df_selected,
+  # vcov  = "hetero",
+  cluster = ~ new_id,
+  # weights = ~ n_posted,
+  split = ~ week
 )
+# df_version1 %>% filter(contract_term_1==18) %>% count(year_month) %>% print(n=30)
+
+# 2) Build a clean month index, then pair it with the model list
+mods <- as.list(m_multi)
+# for (i in seq_along(mods)) {
+#   cat("\n================ Model", i, "================\n")
+#   print(round_up_3(coeftable(mods[[i]])))
+# }
+
+# IMPORTANT: week values actually present in df6, in the order fixest used
+weeks_in_sample <- df_selected %>%
+  # filter(contract_term_1 == "36", !is.na(week)) %>%
+  distinct(week) %>%
+  arrange(week) %>%
+  pull(week)
+names(mods) <- weeks_in_sample
+
+coef_df <- map2_dfr(
+  weeks_in_sample, mods,
+  ~{
+    fit <- .y
+    ct  <- coeftable(fit)     # <- use coeftable() directly
+
+    term <- "high_renewable"
+
+    if (!term %in% rownames(ct)) {
+      return(tibble(
+        week = .x,
+        estimate = NA_real_,
+        p_value  = NA_real_,
+        ci_lower = NA_real_,
+        ci_upper = NA_real_,
+        n_obs    = nobs(fit),
+        missing_coef = TRUE
+      ))
+    }
+
+    est <- unname(ct[term, "Estimate"])
+    se  <- unname(ct[term, "Std. Error"])
+    pv  <- unname(ct[term, "Pr(>|t|)"])
+
+    tibble(
+      week = .x,
+      estimate = est,
+      p_value  = pv,
+      ci_lower = est - 1.96 * se,
+      ci_upper = est + 1.96 * se,
+      n_obs    = nobs(fit),
+      missing_coef = FALSE
+    )
+  }
+) %>% arrange(week)
+
+coef_df <- coef_df %>%
+  mutate(
+    y_point = if_else(missing_coef, 0, estimate)  # <- show missing weeks at 0
+  )
+
+ggplot(coef_df, aes(x = week, y = estimate)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+  geom_ribbon(
+    aes(ymin = ci_lower, ymax = ci_upper),
+    alpha = 0.2,
+    na.rm = TRUE
+  ) +
+  geom_line(linewidth = 1, na.rm = TRUE) +
+  geom_point(aes(y = y_point, color = missing_coef), size = 1.7) +
+  scale_color_manual(
+    values = c(`TRUE` = "green", `FALSE` = "black"),
+    labels = c(`TRUE` = "Dropped/absent (NA)", `FALSE` = "Estimated"),
+    name = ""
+  ) +
+  coord_cartesian(ylim = c(-0.05, 0.06)) +  # Adjust these values as needed
+  labs(
+    x = "Week",
+    y = "Hedonic coefficient on high_renewable",
+    title = "Hedonic premium for 100% renewable (w Supplier FE)",
+    subtitle = "Point estimates with 95% CIs (missing weeks shown in green at 0)"
+  ) +
+  theme_minimal(base_size = 13)
+
+# for print
+coef_df <- coef_df %>%
+  mutate(
+    y_point = if_else(missing_coef, 0, estimate)  # <- show missing weeks at 0
+  )
+coef_df %>% filter(p_value<0.1) %>% print(n=99)
+ggplot(coef_df %>% filter(week<73) %>% filter(!(week %in% c(22,39))), aes(x = week, y = estimate)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+  geom_ribbon(
+    aes(ymin = ci_lower, ymax = ci_upper),
+    alpha = 0.2,
+    na.rm = TRUE
+  ) +
+  geom_line(linewidth = 1, na.rm = TRUE) +
+  geom_point(aes(y = y_point, color = missing_coef), size = 1.7) +
+  scale_color_manual(
+    values = c(`TRUE` = "green", `FALSE` = "black"),
+    labels = c(`TRUE` = "Dropped/absent (NA)", `FALSE` = "Estimated"),
+    name = ""
+  ) +
+  labs(
+    x = "Week",
+    y = "Hedonic coefficient on 100% REC products",
+    title = "",
+    subtitle = ""
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "none")
+```
+
+```{r RD on estimates 3}
+# y = outcome, x = running variable, cutoff at 0
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "triangular", bwselect = "mserd")
+summary(out)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "triangular", bwselect = "cerrd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "epanechnikov", bwselect = "mserd")
+summary(out)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "epanechnikov", bwselect = "cerrd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "uniform", bwselect = "mserd")
+summary(out)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "uniform", bwselect = "cerrd")
+summary(out)
+
+# Plot
+rdplot(coef_df$estimate,
+       coef_df$week,
+       kernel = "triangular",
+       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (triangular)",
+       c = 37)
+
+rdplot(coef_df$estimate,
+       coef_df$week,
+       kernel = "epanechnikov",
+       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (epanechnikov)",
+       c = 37)
+
+rdplot(coef_df$estimate,
+       coef_df$week,
+       kernel = "uniform",
+       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (uniform)",
+       c = 37)
 
 ```
+
+```{r weekly wo selected supplier fe}
+df_selected <- df_version1 %>% filter(contract_term_1 %in% c(6, 12, 24)) %>% filter(supplier %in% c(
+"Verde Energy USA, Inc.", 
+"Major Energy Electric Services, LLC", 
+"Ambit Energy", 
+"Constellation NewEnergy, Inc.", 
+"CT Gas & Electric, Inc.", 
+"Direct Energy", 
+"Energy Rewards", 
+"North American Power" , 
+"Sunwave Gas & Power", 
+"Think Energy", 
+"XOOM Energy Connecticut, LLC", 
+"Choice Energy, LLC",
+"Public Power, LLC"
+)) %>% filter(first_date!="2021-01-06") 
+
+# 1) Estimate one model per week
+m_multi <- feols(
+  variable_rate_1 ~
+    high_renewable +
+    high_renewable:rec_price_kwh +
+    # lag_naturalgas + 
+    naturalgas_price_kwh +
+    i(TDU_service_territory, ref = "Eversource") +
+    contract_term_1 +
+    contract_2 +
+    early_termination_bin +
+    # combined_incentive +
+    airline + charity + gift_card + giftcard_amount +
+    # homedepot + 
+    opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only 
+    ,
+  
+  data  = df_selected,
+  # vcov  = "hetero",
+  cluster = ~ new_id,
+  weights = ~n_posted,
+  split = ~ week
+)
+# df_version1 %>% filter(contract_term_1==18) %>% count(year_month) %>% print(n=30)
+
+# 2) Build a clean month index, then pair it with the model list
+mods <- as.list(m_multi)
+# for (i in seq_along(mods)) {
+#   cat("\n================ Model", i, "================\n")
+#   print(round_up_3(coeftable(mods[[i]])))
+# }
+
+# IMPORTANT: week values actually present in df6, in the order fixest used
+weeks_in_sample <- df_selected %>%
+  # filter(contract_term_1 == "36", !is.na(week)) %>%
+  distinct(week) %>%
+  arrange(week) %>%
+  pull(week)
+names(mods) <- weeks_in_sample
+
+coef_df <- map2_dfr(
+  weeks_in_sample, mods,
+  ~{
+    fit <- .y
+    ct  <- coeftable(fit)     # <- use coeftable() directly
+
+    term <- "high_renewable"
+
+    if (!term %in% rownames(ct)) {
+      return(tibble(
+        week = .x,
+        estimate = NA_real_,
+        p_value  = NA_real_,
+        ci_lower = NA_real_,
+        ci_upper = NA_real_,
+        n_obs    = nobs(fit),
+        missing_coef = TRUE
+      ))
+    }
+
+    est <- unname(ct[term, "Estimate"])
+    se  <- unname(ct[term, "Std. Error"])
+    pv  <- unname(ct[term, "Pr(>|t|)"])
+
+    tibble(
+      week = .x,
+      estimate = est,
+      p_value  = pv,
+      ci_lower = est - 1.96 * se,
+      ci_upper = est + 1.96 * se,
+      n_obs    = nobs(fit),
+      missing_coef = FALSE
+    )
+  }
+) %>% arrange(week)
+
+coef_df <- coef_df %>%
+  mutate(
+    y_point = if_else(missing_coef, 0, estimate)  # <- show missing weeks at 0
+  )
+
+ggplot(coef_df, aes(x = week, y = estimate)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+    geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+  geom_ribbon(
+    aes(ymin = ci_lower, ymax = ci_upper),
+    alpha = 0.2,
+    na.rm = TRUE
+  ) +
+  geom_line(linewidth = 1, na.rm = TRUE) +
+  # points: use y_point so missing weeks appear at 0
+  geom_point(aes(y = y_point, color = missing_coef), size = 1.7) +
+  scale_color_manual(
+    values = c(`TRUE` = "green", `FALSE` = "black"),
+    labels = c(`TRUE` = "Dropped/absent (NA)", `FALSE` = "Estimated"),
+    name = ""
+  ) +
+  labs(
+    x = "Week",
+    y = "Hedonic coefficient on high_renewable",
+    title = "Hedonic premium for 100% renewable (w Supplier FE)",
+    subtitle = "Point estimates with 95% CIs (missing weeks shown in green at 0)"
+  ) +
+  theme_minimal(base_size = 13)
+
+# for print
+coef_df <- coef_df %>%
+  mutate(
+    y_point = if_else(missing_coef, 0, estimate)  # <- show missing weeks at 0
+  )
+coef_df %>% filter(p_value<0.1) %>% print(n=99)
+ggplot(coef_df %>% filter(week<61) %>% filter(!(week %in% c(22,39))), aes(x = week, y = estimate)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = 37, color = "red", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = 60, color = "purple", linetype = "dashed", linewidth = 1) +
+  geom_ribbon(
+    aes(ymin = ci_lower, ymax = ci_upper),
+    alpha = 0.2,
+    na.rm = TRUE
+  ) +
+  geom_line(linewidth = 1, na.rm = TRUE) +
+  geom_point(aes(y = y_point, color = missing_coef), size = 1.7) +
+  scale_color_manual(
+    values = c(`TRUE` = "green", `FALSE` = "black"),
+    labels = c(`TRUE` = "Dropped/absent (NA)", `FALSE` = "Estimated"),
+    name = ""
+  ) +
+  labs(
+    x = "Week",
+    y = "Hedonic coefficient on 100% REC products",
+    title = "",
+    subtitle = ""
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "none")
+```
+
+```{r RD on estimates 3}
+# y = outcome, x = running variable, cutoff at 0
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "triangular", bwselect = "mserd")
+summary(out)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "triangular", bwselect = "cerrd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "epanechnikov", bwselect = "mserd")
+summary(out)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "epanechnikov", bwselect = "cerrd")
+summary(out)
+
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "uniform", bwselect = "mserd")
+summary(out)
+out <- rdrobust(coef_df$estimate, coef_df$week, c = 37, kernel = "uniform", bwselect = "cerrd")
+summary(out)
+
+# Plot
+rdplot(coef_df$estimate,
+       coef_df$week,
+       kernel = "triangular",
+       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (triangular)",
+       c = 37)
+
+rdplot(coef_df$estimate,
+       coef_df$week,
+       kernel = "epanechnikov",
+       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (epanechnikov)",
+       c = 37)
+
+rdplot(coef_df$estimate,
+       coef_df$week,
+       kernel = "uniform",
+       title = "Covariate-Adjusted RD Plot of variable_rate_1 w Supplier FE (uniform)",
+       c = 37)
+
+```
+
 

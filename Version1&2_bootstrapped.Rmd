@@ -1,0 +1,741 @@
+---
+title: "bootstrap"
+author: "Sol"
+date: "2025-12-05"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+df_version1 <- readRDS("df_version1_w_recprice.rds")
+pacman::p_load(tibble, dplyr, stringr, readr, purrr, lubridate, magrittr, tidyr, ggplot2, fixest, broom, skimr, lintr, forcats, RColorBrewer, scales, viridis, skimr, did, DIDmultiplegt, rdrobust, rddtools)
+options(max.print = 100000)  # set to 100k
+
+options(scipen = 999)
+round_up_3 <- function(x) {
+  ceiling(x * 1000) / 1000
+}
+treatment_date <- as.Date("2021-09-14")
+```
+
+```{r optimal bandwidth}
+# I used BW est. (h) from rdrobust because the optimal bandwidth function proposed by Imbens is retired (IKbandwidth() from the rdd package).
+# for week, +-11.
+
+```
+
+```{r RD Version 1}
+# regress price on all control characteristics (can partial out), high renewable, time, post, time*post + (high renewable)*post+ (high renewable)*time + (high renewable)*time*post (coef of interest is (high renewable)*post) 
+# high_renewable == 1 if percent_renewable==100
+
+df_version1 %>% count(week)
+df_version1 %>% count(post)
+df_version1 %>% count(high_renewable)
+df_version1 %>% count(month_seq)
+summary(df_version1$variable_rate_1)
+df_version1 %>% count(early_termination_fee)
+# post == 1 once day/week/month reaches the policy implementation date 2021/09/14
+df_version1 %<>% mutate(post = ifelse(Date>=treatment_date, 1, 0), post_w = ifelse(week>=37, 1,0), post_m = ifelse(month_seq>=9, 1,0), month_c = month_seq - 9, week_c = week - 37, giftcard_amount_c = giftcard_amount - mean(giftcard_amount))
+df_rdid <- df_version1 %>% filter(week>=26, week<=48)
+
+# try interaction high_renewable:monthly/lag
+model_week <- feols(
+  variable_rate_1 ~ 
+    high_renewable:lag_rec_price +
+    # lag_rec_price +
+    post_w +
+    high_renewable*post_w +
+    week_c + week_c:post_w + high_renewable:week_c + high_renewable:week_c:post_w 
+    + i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline + charity + gift_card + giftcard_amount_c +
+    homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only +
+    i(season, ref = "summer")
+    | supplier
+    ,
+  data = df_rdid,
+  # vcov = "hetero"
+  cluster = ~ new_id
+)
+model_week <- feols(
+  variable_rate_1 ~ 
+    high_renewable:lag_rec_price +
+    # lag_rec_price +
+    post_w +
+    high_renewable*post_w +
+    week_c + week_c:post_w + high_renewable:week_c + high_renewable:week_c:post_w 
+    + i(TDU_service_territory, ref = "Eversource") +
+    demean_contract_term_1 + contract_2 +
+    early_termination_fee +
+    airline + charity + gift_card + giftcard_amount_c +
+    homedepot + opt_in + rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + enroll_online + new_customer_only +
+    i(season, ref = "summer")
+    | supplier + year_month
+    ,
+  data = df_version1,
+  # vcov = "hetero"
+  cluster = ~ new_id
+)
+round_up_3(summary(model_week)$coeftable)
+summary(model_week)
+
+```
+
+* Model with both monthly and one month lag REC prices: Higher REC prices are correlated with low plan prices?
+
+high_renewable                                               0.003      0.003   1.135    0.257
+monthly_rec_price                                            0.006      0.004   1.400    0.162
+lag_rec_price                                               -0.016      0.006  -3.062    0.003***
+post_w                                                       0.003      0.002   1.394    0.164
+week_c                                                       0.000      0.001  -1.012    0.312
+i(factor_var = TDU_service_territory, ref = "Eversource")   -0.001      0.002  -1.167    0.244
+demean_contract_term_1                                       0.000      0.001  -5.411    0.001
+early_termination_fee                                        0.001      0.001   1.404    0.161
+airline                                                      0.005      0.002   3.308    0.001
+charity                                                      0.008      0.002   6.007    0.001
+gift_card                                                    0.010      0.002   5.251    0.001
+giftcard_amount_c                                            0.000      0.001  -0.408    0.683
+homedepot                                                   -0.002      0.003  -1.184    0.237
+rebate                                                       0.012      0.003   4.393    0.001
+shop_dine                                                    0.027      0.005   6.174    0.001
+i(factor_var = eligibility_restriction, ref = "No")         -0.006      0.003  -2.988    0.003
+enroll_onlineTrue                                            0.003      0.002   1.573    0.117
+new_customer_onlyTrue                                       -0.010      0.003  -5.255    0.001
+season::Fall                                                -0.006      0.004  -1.998    0.046
+season::Winter                                              -0.015      0.005  -3.165    0.002
+high_renewable:post_w                                        0.003      0.004   0.837    0.403
+post_w:week_c                                                0.002      0.001   6.431    0.001
+high_renewable:week_c                                        0.001      0.001   0.355    0.723
+high_renewable:post_w:week_c                                 0.000      0.001  -0.558    0.577
+attr(,"type")
+[1] "Clustered (new_id)"
+
+* Model with a month-lag REC prices: Negative
+                                                   Estimate Std. Error t value Pr(>|t|)
+high_renewable                                               0.003      0.003   1.077    0.282
+lag_rec_price                                               -0.011      0.003  -4.991    0.001
+post_w                                                       0.003      0.002   1.909    0.057
+week_c                                                       0.000      0.001  -1.547    0.123
+i(factor_var = TDU_service_territory, ref = "Eversource")   -0.001      0.002  -1.222    0.222
+demean_contract_term_1                                       0.000      0.001  -5.427    0.001
+early_termination_fee                                        0.001      0.001   1.704    0.089
+airline                                                      0.005      0.002   3.282    0.002
+charity                                                      0.008      0.002   6.105    0.001
+gift_card                                                    0.010      0.002   5.258    0.001
+giftcard_amount_c                                            0.000      0.001  -0.467    0.641
+homedepot                                                   -0.003      0.003  -1.458    0.146
+rebate                                                       0.012      0.003   4.393    0.001
+shop_dine                                                    0.027      0.005   6.171    0.001
+i(factor_var = eligibility_restriction, ref = "No")         -0.006      0.003  -3.019    0.003
+enroll_onlineTrue                                            0.003      0.002   1.600    0.111
+new_customer_onlyTrue                                       -0.011      0.003  -5.259    0.001
+season::Fall                                                -0.003      0.002  -1.954    0.052
+season::Winter                                              -0.011      0.003  -4.239    0.001
+high_renewable:post_w                                        0.003      0.004   0.866    0.388
+post_w:week_c                                                0.003      0.001   6.534    0.001
+high_renewable:week_c                                        0.001      0.001   0.308    0.759
+high_renewable:post_w:week_c                                 0.000      0.001  -0.521    0.603
+attr(,"type")
+[1] "Clustered (new_id)"
+
+* Model with monthly REC prices: Negative 
+
+                                                          Estimate Std. Error t value Pr(>|t|)
+high_renewable                                               0.003      0.003   1.062    0.289
+monthly_rec_price                                           -0.006      0.002  -5.253    0.001
+post_w                                                       0.004      0.002   2.361    0.019
+week_c                                                       0.000      0.001  -0.381    0.703
+i(factor_var = TDU_service_territory, ref = "Eversource")   -0.001      0.002  -1.179    0.239
+demean_contract_term_1                                       0.000      0.001  -5.460    0.001
+early_termination_fee                                        0.001      0.001   1.998    0.047
+airline                                                      0.005      0.002   3.175    0.002
+charity                                                      0.008      0.002   6.212    0.001
+gift_card                                                    0.010      0.002   5.266    0.001
+giftcard_amount_c                                            0.000      0.001  -0.608    0.544
+homedepot                                                   -0.004      0.003  -1.962    0.051
+rebate                                                       0.012      0.003   4.321    0.001
+shop_dine                                                    0.026      0.005   5.992    0.001
+i(factor_var = eligibility_restriction, ref = "No")         -0.006      0.003  -3.084    0.003
+enroll_onlineTrue                                            0.003      0.002   1.506    0.133
+new_customer_onlyTrue                                       -0.011      0.003  -5.322    0.001
+season::Fall                                                 0.003      0.002   1.774    0.077
+season::Winter                                              -0.003      0.002  -1.999    0.046
+high_renewable:post_w                                        0.003      0.004   0.869    0.386
+post_w:week_c                                                0.003      0.001   7.443    0.001
+high_renewable:week_c                                        0.001      0.001   0.307    0.760
+high_renewable:post_w:week_c                                 0.000      0.001  -0.490    0.625
+attr(,"type")
+[1] "Clustered (new_id)"
+
+###############################################################################
+1. Wild cluster bootstrap at plan id
+- This keeps clusters fixed but redistributes residuals.
+- Non-wild cluster bootstrap (resampling new_ids) may delete whole weeks, but wild cluster bootstrap preserves thin weeks and only perturbs residuals.
+- Wild cluster bootstrap is the recommended approach when errors are heteroskedastic
+First stage:
+For each week, run hedonic regression (supplier FE, controls, high_renewable) using split = ~ week.
+Extract weekly premium estimates of high_renewable → coef_df.
+Compute baseline RD on that weekly series.
+
+Prepare residuals for wild cluster bootstrap:
+Compute fitted values and residuals for each observation, consistent with the weekly hedonic models.
+
+Second Stage:
+Bootstrap loop (999 times).
+Draw a wild cluster weight for each new_id (Rademacher ±1).
+Generate a bootstrap outcome𝑦𝑖∗=𝑦^𝑖+𝑣new_id(i)⋅𝑒^𝑖
+𝑣new_id(i) ∈{−1,+1} is a random sign assigned per cluster (plan id). (Rademacher draw)
+
+Replace variable_rate_1 with y_i^* and re-run:
+all weekly hedonic regressions
+the RD on the resulting weekly coefficients
+Store the RD effect.
+
+```{r wild_cluster bootstrap}
+set.seed(123)   # for reproducibility
+
+# ============================
+# 1. First-stage: weekly hedonic regressions
+# ============================
+
+# Make sure week is defined and sorted
+df_version1 <- df_version1 %>%
+  arrange(week)
+
+df_selected %<>% arrange(week)
+
+# 2. First-stage: hedonic regressions by week
+m_multi <- feols(
+  variable_rate_1 ~
+    high_renewable +
+    high_renewable:rec_price_kwh +
+    naturalgas_price_kwh +
+    i(TDU_service_territory, ref = "Eversource") +
+    contract_term_1 +
+    contract_2 +
+    early_termination_bin +
+    # combined_incentive +
+    airline + charity + gift_card + giftcard_amount +
+    # homedepot + 
+     rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + new_customer_only
+  | supplier,                     # uncomment for supplier FE
+                    # uncomment for supplier FE
+  ,
+  data = df_selected,
+  # data  = df_version1 %>% filter(contract_term_1 %in% c(6, 12, 24)),
+  # %>% filter(week<75, week>25),
+  # vcov  = "hetero",
+  cluster = ~ new_id,
+  # cluster = ~ supplier,
+  split = ~ week
+)
+
+mods <- as.list(m_multi)
+
+# Diagnose week 71 specifically
+fit71 <- mods[[which(week_levels == 71)]]
+idx71 <- which(df_selected$week == 71)
+
+cat("Rows in df_selected for week 71:", length(idx71), "\n")
+cat("Residuals from model:", length(resid(fit71)), "\n")
+cat("nobs from model:", nobs(fit71), "\n")
+
+# Check if it was a void estimation
+fit71$obs_selection   # shows which obs fixest actually used
+
+# Use your original way to define week_levels
+week_levels <- df_selected %>%
+  # filter(contract_term_1 == "36", !is.na(week)) %>%
+  distinct(week) %>%
+  arrange(week) %>%
+  pull(week)
+names(mods) <- week_levels
+
+coef_df <- map2_dfr(
+  week_levels, mods,
+  ~{
+    fit <- .y
+    ct  <- coeftable(fit)     # <- use coeftable() directly
+
+    term <- "high_renewable"
+
+    if (!term %in% rownames(ct)) {
+      return(tibble(
+        week = .x,
+        estimate = NA_real_,
+        p_value  = NA_real_,
+        ci_lower = NA_real_,
+        ci_upper = NA_real_,
+        n_obs    = nobs(fit),
+        missing_coef = TRUE
+      ))
+    }
+
+    est <- unname(ct[term, "Estimate"])
+    se  <- unname(ct[term, "Std. Error"])
+    pv  <- unname(ct[term, "Pr(>|t|)"])
+
+    tibble(
+      week = .x,
+      estimate = est,
+      p_value  = pv,
+      ci_lower = est - 1.96 * se,
+      ci_upper = est + 1.96 * se,
+      n_obs    = nobs(fit),
+      missing_coef = FALSE
+    )
+  }
+) %>% arrange(week)
+
+coef_df <- coef_df %>%
+  mutate(
+    y_point = if_else(missing_coef, 0, estimate)  # <- show missing weeks at 0
+  )
+
+# Drop NAs and sort
+coef_df <- coef_df %>%
+  filter(!is.na(week), !is.na(estimate)) %>%
+  arrange(week)
+
+# --- Check what we’ve got ---
+# print(head(coef_df))
+# print(range(coef_df$week, na.rm = TRUE))
+cat("Number of weeks with an estimate:", nrow(coef_df), "\n")
+
+# 3. Baseline RD, with a range check
+cutoff_week <- 37
+
+if (nrow(coef_df) == 0) {
+  stop("coef_df is empty: no weeks have a non-missing estimate for high_renewable.")
+}
+
+w_min <- min(coef_df$week, na.rm = TRUE)
+w_max <- max(coef_df$week, na.rm = TRUE)
+
+if (cutoff_week < w_min || cutoff_week > w_max) {
+  stop(paste0(
+    "cutoff_week = ", cutoff_week,
+    " is outside the observed week range [", w_min, ", ", w_max, "].\n",
+    "Either adjust the cutoff or check the construction of coef_df."
+  ))
+}
+
+rd_base <- rdrobust(
+  y = coef_df$estimate,
+  x = coef_df$week,
+  c = cutoff_week
+)
+
+tau_hat <- rd_base$coef[1]
+cat("Baseline RD estimate (tau):", tau_hat, "\n")
+# Baseline RD estimate (tau): -0.01037427 
+# ============================
+# 3. Prepare residuals and fitted values for wild cluster bootstrap
+# ============================
+
+# Initialize storage in the original data
+df_selected <- df_selected %>%
+  filter(contract_term_1 %in% c(6, 12, 24)) %>% 
+  mutate(
+    fit_hat   = NA_real_,
+    resid_hat = NA_real_
+  )
+
+# Fill fit_hat and resid_hat using the weekly models
+for (i in seq_along(week_levels)) {
+  wk  <- week_levels[i]
+  fit <- mods[[i]]
+
+  # indices for this week in the original data
+  idx <- which(df_selected$week == wk)
+
+  # sanity check: lengths should match
+  if (length(idx) != length(resid(fit))) {
+    stop("Mismatch between data rows and residuals for week = ", wk)
+  }
+
+  df_selected$fit_hat[idx]   <- fitted(fit)
+  df_selected$resid_hat[idx] <- resid(fit)
+}
+
+# Optional: quick check
+# summary(df_version1$fit_hat)
+# summary(df_version1$resid_hat)
+
+# ============================
+# 4. Bootstrap function: obtain the estimates before bootstrapping
+# ============================
+
+one_boot_rep <- function(df, week_levels, cutoff_week) {
+
+  # ---- 4.1 Wild cluster weights at new_id level ----
+  ids     <- unique(df$new_id)
+  G       <- length(ids)
+  weights <- sample(c(-1, 1), size = G, replace = TRUE)  # Rademacher
+  names(weights) <- ids
+
+  # Map weight to each row
+  w_vec <- weights[as.character(df$new_id)]
+
+  # ---- 4.2 Generate bootstrap outcome y* ----
+  y_star <- df$fit_hat + w_vec * df$resid_hat
+
+  # Build bootstrap data with replaced outcome
+  df_boot <- df
+  df_boot$variable_rate_1 <- y_star
+
+  # ---- 4.3 Re-run first-stage: weekly hedonic regressions on df_boot ----
+  m_multi_boot <- feols(
+  variable_rate_1 ~
+    high_renewable +
+    high_renewable:rec_price_kwh +
+    naturalgas_price_kwh +
+    i(TDU_service_territory, ref = "Eversource") +
+    contract_term_1 +
+    contract_2 +
+    early_termination_bin +
+    # combined_incentive +
+    airline + charity + gift_card + giftcard_amount +
+    # homedepot + 
+     rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + new_customer_only
+  | supplier,                     # uncomment for supplier FE
+
+    data  = df_boot,
+    split = ~ week
+  )
+
+  mods_b <- as.list(m_multi_boot)
+
+  coef_df_b <- map2_dfr(
+    week_levels, mods_b,
+    ~ {
+      fit <- .y
+      ct  <- summary(fit)$coeftable
+
+      if (!"high_renewable" %in% rownames(ct)) return(NULL)
+
+      tibble(
+        week     = .x,
+        estimate = unname(ct["high_renewable", "Estimate"])
+      )
+    }
+  ) %>% arrange(week)
+
+  # If bootstrap sample loses too many weeks, skip this replication
+  if (nrow(coef_df_b) < 5) return(NA_real_)
+
+  # ---- 4.4 RD on bootstrap weekly series ----
+  rd_b <- rdrobust(
+    y = coef_df_b$estimate,
+    x = coef_df_b$week,
+    c = cutoff_week
+  )
+
+  # Return the RD estimate (first coefficient)
+  rd_b$coef[1]
+}
+
+# ============================
+# 5. Run B bootstrap replications
+# ============================
+
+B <- 1000  # Number of replications
+
+boot_taus <- map_dbl(
+  1:B,
+  ~ one_boot_rep(df = df_selected,
+                 week_levels = week_levels,
+                 cutoff_week = cutoff_week)
+)
+
+# Drop any failed reps (NAs)
+boot_taus <- boot_taus[!is.na(boot_taus)]
+
+# ============================
+# 6. Summarize bootstrap distribution
+# ============================
+
+boot_se   <- sd(boot_taus)
+boot_ci   <- quantile(boot_taus, c(0.025, 0.975))
+
+cat("Baseline RD estimate (tau):   ", tau_hat, "\n")
+cat("Bootstrap SE:                 ", boot_se, "\n")
+cat("Bootstrap 95% CI (percentile):",
+    boot_ci[1], "to", boot_ci[2], "\n")
+
+# Optionally, store everything in a list
+rd_boot_summary <- list(
+  tau_hat      = tau_hat,
+  rd_base      = rd_base,
+  boot_taus    = boot_taus,
+  boot_se      = boot_se,
+  boot_ci_95   = boot_ci,
+  B_used       = length(boot_taus)
+)
+
+
+```
+
+2. Stratified Bootstrap (500 times withdrawal)
+
+- resampling the original number of plans (clusters) per week.
+- The function create_boot_data implements the following resampling.
+
+  1) The function first identifies all unique weeks in your original dataset.
+  2) For the current week, it identifies the set of all unique Plan IDs (new_id) that are present in the data for that specific week
+  3) It takes the list of unique Plan IDs for that week and draws a sample of the exact same size from that list, but with replacement.
+  Example) In Week 10, Plan C appears twice, and Plan A is excluded. In Week 11, Plan E and Plan A appear twice, and Plans C and F are excluded.
+  4) For each resampled Plan ID (e.g., Plan C in Week 10 is chosen twice), the function pulls all original rows belonging to that Plan ID for that specific week.
+  5) Finally, the function combines all the independently bootstrapped weekly datasets (boot_df_list) into a single large dataframe, boot_df, which is used as the input for one run of the two-stage analysis.
+
+In short, pick a week, then reach into the bag of utility plans for that week and pull out random plans with replacement.
+This is closer to what we typically think as bootstrapping.
+
+
+```{r stratified bootstrap}
+# Load required libraries and suppress startup messages
+suppressPackageStartupMessages({
+  library(fixest)
+  library(dplyr)
+  library(purrr)
+  library(tibble)
+  library(rdrobust)
+})
+
+# ==============================================================================
+# 0. MANDATORY DATA AND VARIABLE DEFINITION
+# ==============================================================================
+
+# 2. Define the global cutoff week for the second stage RD analysis.
+CUTOFF_WEEK <- 37 # cutoff week number.
+
+# 3. Define the number of bootstrap replications.
+B_REPS <- 1000 
+
+# ==============================================================================
+# I. Data Resampling Function (The "Week-then-Cluster" Approach)
+# ==============================================================================
+
+create_boot_data <- function(original_df) {
+  all_weeks <- unique(original_df$week)
+  boot_df_list <- list()
+  
+  # Iterate over all existing weeks to guarantee time series representation
+  for (t in all_weeks) {
+    week_data <- original_df %>% filter(week == t)
+    week_clusters <- unique(week_data$new_id)
+    
+    # Only proceed if there is data for the week
+    if (length(week_clusters) > 0) {
+      
+      # Resample the cluster IDs *with replacement* for this week
+      resampled_clusters <- sample(week_clusters, size = length(week_clusters), replace = TRUE)
+      
+      # Construct the bootstrapped data for this week by pulling rows.
+      # FIX: Replaced dplyr::filter with base R subsetting for robustness in map/loop.
+      boot_rows <- map_dfr(resampled_clusters, ~ {
+        week_data[week_data$new_id == .x, ] 
+      })
+      
+      boot_df_list[[as.character(t)]] <- boot_rows
+    }
+  }
+  
+  # Combine all weeks into the final bootstrapped dataset
+  boot_df <- bind_rows(boot_df_list)
+  
+  return(boot_df)
+}
+
+# ==============================================================================
+# II. Two-Stage Analysis Function
+# This function takes the bootstrapped dataset and returns the final RD estimate.
+# ==============================================================================
+
+run_two_stage <- function(df, cutoff_week, is_diagnostic_run = FALSE) {
+  
+  # DIAGNOSTIC 1: Check unique time points
+  unique_weeks <- length(unique(df$week))
+  if (unique_weeks < 5) {
+    if (is_diagnostic_run) {
+        cat(sprintf("   [DIAGNOSTIC] Run failed (Pre-Stage 1): Only %d unique weeks found.\n", unique_weeks))
+    }
+    return(NA_real_) 
+  }
+  
+  # --- Stage 1: Hedonic Regression (split by week) ---
+  m_multi <- feols(
+  variable_rate_1 ~
+    high_renewable +
+    high_renewable:rec_price_kwh +
+    naturalgas_price_kwh +
+    i(TDU_service_territory, ref = "Eversource") +
+    contract_term_1 +
+    contract_2 +
+    # combined_incentive +
+    airline + charity + gift_card + giftcard_amount +
+    # homedepot + 
+     rebate + shop_dine +
+    i(eligibility_restriction, ref = "No") +
+    load_factor + new_customer_only,
+  # | supplier,                     # uncomment for supplier FE
+
+    data    = df,
+    cluster = ~ new_id,
+    split   = ~ week,
+    warn    = FALSE,
+    notes   = FALSE
+  )
+  
+  mods          <- as.list(m_multi)
+  
+  # NEW DEBUG: Print the structure of the model list if this is the diagnostic run
+  if (is_diagnostic_run) {
+      cat("   [DEBUG] Stage 1 Models ('mods') created successfully.\n")
+      cat("   [DEBUG] Model names (feols split names): \n")
+      print(names(mods))
+  }
+  
+  # --- Stage 1 Extraction: Build the weekly premium series ---
+  
+  # FIX: Iterate over the NAMES of the mods list instead of week_levels to use the correct model name
+  coef_df <- map_dfr(
+    names(mods), # Iterate over the actual model names provided by feols
+    ~ {
+      model_name <- .x # This is the long fixest name, e.g., "sample.var: week; sample: 1"
+      fit <- mods[[model_name]]
+      
+      # Extract the numeric week from the model name for use in the RD stage
+      # This relies on the last element of the name being the week number
+      week_num <- suppressWarnings(as.numeric(tail(strsplit(model_name, ": ")[[1]], 1)))
+      
+      if (is.null(fit)) {
+        # DEBUG ADDITION: Print diagnostic when the model fit failed entirely
+        if (is_diagnostic_run) {
+          cat(sprintf("   [DEBUG] Week %s failed: 'fit' object is NULL. Regression for this week failed entirely.\n", week_num))
+        }
+        return(NULL) 
+      }
+      
+      ct <- tryCatch({
+        summary(fit)$coeftable
+      }, error = function(e) NULL)
+      
+      if (is.null(ct) || !"high_renewable" %in% rownames(ct)) {
+        # DEBUG: Print available rownames upon failure (if ct is available)
+        if (is_diagnostic_run && !is.null(ct)) {
+          cat(sprintf("   [DEBUG] Week %s failed: 'high_renewable' not found. Available names: %s\n", week_num, paste(rownames(ct), collapse = ", ")))
+        } else if (is_diagnostic_run) {
+          cat(sprintf("   [DEBUG] Week %s failed: Model summary (ct) is NULL (Regression likely failed/singular matrix).\n", week_num))
+        }
+        return(NULL)
+      }
+      
+      # Use the extracted week number
+      tibble(
+        week     = week_num, 
+        estimate = unname(ct["high_renewable", "Estimate"])
+      )
+    }
+  )
+  
+  # DIAGNOSTIC 2: Check successfully extracted coefficients
+  successful_weeks <- nrow(coef_df)
+  
+  # SAFETY CHECK: If no coefficients were extracted, return NA
+  if (successful_weeks == 0) {
+    if (is_diagnostic_run) {
+        cat("   [DIAGNOSTIC] Run failed (Post-Stage 1): Zero coefficients extracted successfully.\n")
+    }
+    return(NA_real_)
+  }
+  
+  # Use base R order() to safely sort
+  coef_df <- coef_df[order(coef_df$week), ]
+  
+  # --- Stage 2: Regression Discontinuity on weekly series ---
+  
+  # Minimum threshold for RD is 4 weekly estimates
+  if (successful_weeks < 4) {
+    if (is_diagnostic_run) {
+        cat(sprintf("   [DIAGNOSTIC] Run failed (Pre-Stage 2): Only %d successful weekly estimates (Need 4).\n", successful_weeks))
+    }
+    return(NA_real_) 
+  }
+  
+  # DIAGNOSTIC 3: Run RD and report result
+  rd_base <- rdrobust(
+    y = coef_df$estimate,
+    x = coef_df$week,
+    c = cutoff_week,
+    all = FALSE 
+  )
+  
+  final_rd_estimate <- rd_base$coef[1]
+  
+  if (is_diagnostic_run) {
+    cat(sprintf("   [DIAGNOSTIC] Run Success: RD Estimate = %.4f (from %d weekly points).\n", final_rd_estimate, successful_weeks))
+  }
+  
+  return(final_rd_estimate)
+}
+
+# boot_data <- create_boot_data(df_version1)
+# run_two_stage(boot_data, CUTOFF_WEEK)
+
+
+# ==============================================================================
+# III. EXECUTION OF THE FULL TWO-STAGE BOOTSTRAP
+# ==============================================================================
+
+cat("Starting Two-Stage Bootstrap with B =", B_REPS, "replications...\n")
+
+# Use map to execute the full process B_REPS times
+boot_results_list <- invisible(
+  map(1:B_REPS, ~ {
+    boot_data <- create_boot_data(df_selected)
+    run_two_stage(boot_data, CUTOFF_WEEK)
+  })
+)
+
+# Convert list to numeric vector, removing any NA/failed runs
+boot_estimates <- unlist(boot_results_list)
+boot_estimates <- boot_estimates[!is.na(boot_estimates)]
+
+# --- Calculate Final Results ---
+# Run once more on original data to check for failure reason
+original_coef_df <- run_two_stage(df_selected, CUTOFF_WEEK)
+
+cat("\n--- Final Results (Two-Stage Bootstrap) ---\n")
+
+if (is.na(original_coef_df)) {
+    cat("Original RD Estimate (from initial data): NA\n")
+    cat("Note: The first stage likely produced fewer than 4 usable weekly estimates on the full data, preventing the RD step.\n")
+} else {
+    cat("Original RD Estimate (from initial data):", round(original_coef_df, 4), "\n")
+}
+
+# Only calculate mean and SE if there were successful runs
+if (length(boot_estimates) > 0) {
+    bootstrap_se <- sd(boot_estimates)
+    cat("Bootstrap Mean Estimate:", round(mean(boot_estimates), 4), "\n")
+    cat("Two-Stage Bootstrap Standard Error (SE):", round(bootstrap_se, 4), "\n")
+} else {
+    cat("Bootstrap Mean Estimate: NaN\n")
+    cat("Two-Stage Bootstrap Standard Error (SE): NA\n")
+}
+
+cat("Number of successful replications:", length(boot_estimates), "/", B_REPS, "\n")
+cat("--------------------------------------------------\n")
+
+```

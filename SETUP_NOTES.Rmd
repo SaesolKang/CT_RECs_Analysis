@@ -12,7 +12,7 @@ knitr::opts_chunk$set(echo = TRUE)
 install.packages(c("usethis", "gitcreds"))
 usethis::create_github_token()
 gitcreds::gitcreds_set()
-# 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
+#
 gitcreds::gitcreds_get()
 usethis::git_sitrep()
 usethis::use_git_config(user.name = "Saesol Kang",
